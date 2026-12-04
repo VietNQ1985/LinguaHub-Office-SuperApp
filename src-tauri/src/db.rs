@@ -6,7 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 pub const REASONING_EFFORTS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
@@ -60,6 +60,7 @@ impl Store {
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS work_tasks (id TEXT PRIMARY KEY, data TEXT NOT NULL, remind_at INTEGER, notified INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS idx_work_tasks_pending_reminders ON work_tasks(remind_at) WHERE notified = 0 AND remind_at IS NOT NULL;
              CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS vocabulary (id TEXT PRIMARY KEY, term TEXT NOT NULL, meaning TEXT NOT NULL, phonetic TEXT NOT NULL DEFAULT '', example TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL, due_at INTEGER NOT NULL, interval_days INTEGER NOT NULL DEFAULT 0, ease_factor REAL NOT NULL DEFAULT 2.5, repetitions INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS activity (id TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at INTEGER NOT NULL, metadata TEXT NOT NULL DEFAULT '{}');",
@@ -632,7 +633,7 @@ impl Store {
     }
     pub fn task_save(&self, mut data: Value) -> anyhow::Result<Value> {
         let title = data["title"].as_str().unwrap_or("").trim().to_owned();
-        if title.is_empty() || title.chars().count() > 200 || data.to_string().len() > 20000 {
+        if title.is_empty() || title.chars().count() > 200 {
             anyhow::bail!("Nội dung công việc không hợp lệ.");
         }
         if !matches!(data["status"].as_str(), Some("todo" | "doing" | "done")) {
@@ -679,17 +680,44 @@ impl Store {
         data["id"] = json!(id);
         data["title"] = json!(title);
         data["updatedAt"] = json!(now_ms());
-        let conn = self.conn.lock().unwrap();
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM work_tasks", [], |row| row.get(0))?;
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM work_tasks WHERE id=?1)",
-            [&id],
-            |row| row.get(0),
-        )?;
-        if !exists && count >= 5000 {
-            anyhow::bail!("Đạt giới hạn 5000 công việc.");
+        let serialized = data.to_string();
+        if serialized.len() > 40000 {
+            anyhow::bail!("Nội dung công việc vượt giới hạn lưu trữ.");
         }
-        conn.execute("INSERT INTO work_tasks(id,data,remind_at) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET data=excluded.data,remind_at=excluded.remind_at,notified=CASE WHEN work_tasks.remind_at IS excluded.remind_at THEN work_tasks.notified ELSE 0 END", params![id,data.to_string(),if data["status"] == "done" { None } else { remind }])?;
+        let is_done = data["status"] == "done";
+        let effective_remind = if is_done { None } else { remind };
+        let conn = self.conn.lock().unwrap();
+        let existing: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT data, notified FROM work_tasks WHERE id=?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if existing.is_none() {
+            let count: i64 =
+                conn.query_row("SELECT COUNT(*) FROM work_tasks", [], |row| row.get(0))?;
+            if count >= 5000 {
+                anyhow::bail!("Đạt giới hạn 5000 công việc.");
+            }
+        }
+        let next_notified: i64 = match existing {
+            Some((prev_json, prev_notified)) => {
+                let prev_remind = serde_json::from_str::<Value>(&prev_json)
+                    .ok()
+                    .and_then(|v| v.get("remindAt").and_then(Value::as_i64));
+                if prev_remind == remind {
+                    prev_notified
+                } else {
+                    0
+                }
+            }
+            None => 0,
+        };
+        conn.execute(
+            "INSERT INTO work_tasks(id,data,remind_at,notified) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET data=excluded.data,remind_at=excluded.remind_at,notified=excluded.notified",
+            params![id, serialized, effective_remind, next_notified],
+        )?;
         Ok(data)
     }
     pub fn task_delete(&self, id: &str) -> anyhow::Result<()> {
@@ -743,8 +771,19 @@ mod task_tests {
             let mut changed = task;
             changed["remindAt"] = json!(now_ms() - 500);
             changed["status"] = json!("done");
-            store.task_save(changed).unwrap();
+            let saved_done = store.task_save(changed).unwrap();
             assert!(store.pending_reminders().unwrap().is_empty());
+            // Unchecking a completed task whose past reminder was already delivered must not re-fire it.
+            let mut reopened = store
+                .task_save(json!({"title":"Đã nhắc xong","status":"todo","remindAt":now_ms()-2000}))
+                .unwrap();
+            store.reminder_delivered(reopened["id"].as_str().unwrap()).unwrap();
+            reopened["status"] = json!("done");
+            let mut reopened = store.task_save(reopened).unwrap();
+            reopened["status"] = json!("todo");
+            store.task_save(reopened).unwrap();
+            assert!(store.pending_reminders().unwrap().is_empty());
+            let _ = saved_done;
             store.clear_all().unwrap();
             assert!(store.tasks_list().unwrap().is_empty());
         }

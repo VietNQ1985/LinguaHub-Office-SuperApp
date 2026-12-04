@@ -1,4 +1,5 @@
 import { WorkTasks, type TaskSourceSnapshot } from './WorkTasks'
+import { DEFAULT_CHATGPT_MODEL } from '../../shared/model-reasoning'
 import { WorkspaceForm } from './WorkspaceForm'
 import { SampleFileFinder } from './SampleFileFinder'
 import { SampleFilePanel } from './SampleFilePanel'
@@ -554,6 +555,8 @@ function App({ onLock }: { onLock: () => void }) {
     }
   }, [])
   const [tasksOpen, setTasksOpen] = React.useState(false)
+  const tasksOpenRef = React.useRef(tasksOpen)
+  tasksOpenRef.current = tasksOpen
   const [taskSource, setTaskSource] = React.useState<TaskSourceSnapshot | null>(null)
   const [taskModel, setTaskModel] = React.useState('')
   const [activeService, setActiveService] = React.useState<UiService>('whatsapp')
@@ -979,15 +982,18 @@ function App({ onLock }: { onLock: () => void }) {
   )
 
   const openTasks = React.useCallback(async (recordHistory = true) => {
-    if (recordHistory && activeAreaRef.current !== 'tasks')
-      areaHistory.current.push(activeAreaRef.current)
+    if (tasksOpenRef.current && activeAreaRef.current === 'tasks') return
+    const previousArea = activeAreaRef.current
+    if (recordHistory && previousArea !== 'tasks')
+      areaHistory.current.push(previousArea)
     setActiveArea('tasks')
     setSampleFinderOpen(false)
     const version = ++operation.current
     try {
       const preferences = await window.lingua.getPreferences()
       let snapshot: TaskSourceSnapshot | null = null
-      if (!erpOpenRef.current && (await window.lingua.hasVisibleChatReadAuthorization())) {
+      const fromChatArea = ['messages', 'email', 'meetings'].includes(previousArea)
+      if (fromChatArea && !erpOpenRef.current && (await window.lingua.hasVisibleChatReadAuthorization())) {
         try {
           const value = await window.lingua.readVisibleChat()
           if (value?.text.trim())
@@ -1000,7 +1006,7 @@ function App({ onLock }: { onLock: () => void }) {
       await window.lingua.setTasksWorkspace(true)
       if (version !== operation.current) return
       setTaskSource(snapshot)
-      setTaskModel(preferences.replyModel || preferences.model)
+      setTaskModel(preferences.replyModel || preferences.model || DEFAULT_CHATGPT_MODEL)
       setTasksOpen(true)
       setStatus('Công việc của tôi')
     } catch {
@@ -1117,7 +1123,12 @@ function App({ onLock }: { onLock: () => void }) {
 
   const openWorkspaceManagement = () => {
     if (panelCollapsed) setPanelCollapsed(false)
-    if (tasksOpen) setTasksOpen(false)
+    if (tasksOpen || activeArea === 'tasks') {
+      setTasksOpen(false)
+      setActiveArea('dashboard')
+      void window.lingua.setTasksWorkspace(false).catch(() => {})
+      void window.lingua.showDashboard().catch(() => {})
+    }
     if (activeArea === 'documents' && sampleFinderOpen) setSampleFinderOpen(false)
     if (activeArea === 'projects' && erpOpen) {
       setErpRightPanelView('ai')
@@ -1490,6 +1501,10 @@ function App({ onLock }: { onLock: () => void }) {
                 }
                 model={taskModel}
                 sourceSnapshot={taskSource}
+                onOpenService={svc => {
+                  if (['whatsapp', 'telegram', 'teams', 'outlook', 'zalo', 'zoom', 'meet'].includes(svc))
+                    void openApp(svc as AppId)
+                }}
                 onBack={goBack}
               />
             )}

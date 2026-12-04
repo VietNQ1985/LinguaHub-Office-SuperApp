@@ -1048,7 +1048,7 @@ pub fn clean_snapshot(snapshot: &Value) -> Vec<Value> {
                 .unwrap_or_default()
                 .trim()
                 .chars()
-                .take(12000)
+                .take(90000)
                 .collect();
             let side = match item["side"].as_str() {
                 Some("left") => "left",

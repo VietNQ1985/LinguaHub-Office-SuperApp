@@ -359,6 +359,11 @@ export function AiPanel({
     }
   }, [refreshTrustStatus])
 
+  const emailReplyReqRef = useRef<string | null>(null)
+  const emailReplyGenRef = useRef(0)
+  const promptReqRef = useRef<string | null>(null)
+  const promptGenRef = useRef(0)
+
   const cancelActiveRequest = () => {
     if (activeReply.current) {
       requestGeneration.current++
@@ -371,6 +376,18 @@ export function AiPanel({
 
   const invalidateReply = () => {
     cancelActiveRequest()
+    if (emailReplyReqRef.current) {
+      emailReplyGenRef.current++
+      void window.lingua.cancelAi(emailReplyReqRef.current).catch(() => {})
+      emailReplyReqRef.current = null
+      setEmailReplyBusy(false)
+    }
+    if (promptReqRef.current) {
+      promptGenRef.current++
+      void window.lingua.cancelAi(promptReqRef.current).catch(() => {})
+      promptReqRef.current = null
+      setPromptBusy(false)
+    }
     replyConversation.current = null
     setBoundConversation(null)
     setOutput(null)
@@ -419,7 +436,7 @@ export function AiPanel({
       }
     }
     const unsubscribe = window.lingua.onVisibleChatChanged(() => void check())
-    const timer = setInterval(() => void check(), 1000)
+    const timer = setInterval(() => void check(), 4000)
     return () => {
       disposed = true
       unsubscribe()
@@ -489,16 +506,22 @@ export function AiPanel({
     setModel(value)
     setError('')
     void window.lingua
-      .setPreferences({ theme, model: value })
+      .setPreferences({ theme, model: value, replyModel })
       .then(() => {
         window.dispatchEvent(new Event('linguahub:preferences-changed'))
         window.dispatchEvent(new Event('linguahub:settings-updated'))
       })
       .catch(() => setError('Không lưu được mô hình AI.'))
     const slug = value.startsWith('chatgpt:') ? value.slice(8) : ''
-    if (isGpt6Model(slug) && !modelReasoningEfforts[slug]?.includes('none') && reasoningEffort === 'none') {
-      setReasoningEffort('low')
-      void window.lingua.setReasoningEffort('low').catch(() => setError('Không lưu được mức suy luận.'))
+    if (isGpt6Model(slug) && !modelReasoningEfforts[slug]?.includes('none')) {
+      if (reasoningEffort === 'none') {
+        setReasoningEffort('low')
+        void window.lingua.setReasoningEffort('low').catch(() => setError('Không lưu được mức suy luận.'))
+      }
+      if (translationReasoningEffort === 'none') {
+        setTranslationReasoningEffort('low')
+        void window.lingua.setTranslationReasoningEffort('low').catch(() => setError('Không lưu được mức suy luận khi dịch.'))
+      }
     }
   }
 
@@ -746,7 +769,7 @@ export function AiPanel({
     activeReply.current = requestId
     const valid = () =>
       generation === requestGeneration.current && activeReply.current === requestId
-    const usesChatContext = service !== 'dashboard'
+    let usesChatContext = chatCapable
     setBusy(true)
     setError('')
     setComposerStatus('Đang chuẩn bị bản xem trước…')
@@ -759,14 +782,18 @@ export function AiPanel({
           authorized = await window.lingua.authorizeVisibleChatRead()
           if (!valid()) return
         }
-        if (!authorized) throw new Error('Anh chưa cho phép đọc chữ chat đang hiển thị.')
-        setChatReadAllowed(true)
-        snapshot = await window.lingua.readVisibleChat()
-        if (!valid()) return
-        if (!snapshot?.conversationId || !snapshot.messages.length)
-          throw new Error('Chưa nhận diện được tin nhắn đang hiển thị để dịch theo ngữ cảnh.')
-        replyConversation.current = snapshot.conversationId
-        setBoundConversation(snapshot.conversationId)
+        if (authorized) {
+          setChatReadAllowed(true)
+          snapshot = await window.lingua.readVisibleChat()
+          if (!valid()) return
+        }
+        if (snapshot?.conversationId && snapshot.messages.length) {
+          replyConversation.current = snapshot.conversationId
+          setBoundConversation(snapshot.conversationId)
+        } else {
+          snapshot = null
+          usesChatContext = false
+        }
       }
       if (replyAi.startsWith('chatgpt:')) {
         const allowed = await (usesChatContext
@@ -821,7 +848,7 @@ export function AiPanel({
       setComposerStatus(
         usesChatContext
           ? 'Bản xem trước đã dịch theo ngữ cảnh chat hiện tại.'
-          : 'Bản dịch câu riêng; Zalo chưa được đọc làm ngữ cảnh.',
+          : 'Bản dịch câu riêng (chưa dùng ngữ cảnh chat).',
       )
       pushRecentResult('translation', `Bản dịch (${replyTone})`, translation.trim(), draft)
     } catch (failure) {
@@ -961,35 +988,45 @@ export function AiPanel({
 
   const draftVietnameseEmailReply = async () => {
     if (!replyAi || emailReplyBusy) return
+    const version = ++emailReplyGenRef.current
+    const reqId = 'email-reply-' + crypto.randomUUID()
+    emailReplyReqRef.current = reqId
+    const valid = () => emailReplyGenRef.current === version && emailReplyReqRef.current === reqId
     setEmailReplyBusy(true)
     setEmailReplyStatus('')
     setError('')
     try {
       let authorized = await window.lingua.hasVisibleChatReadAuthorization()
+      if (!valid()) return
       if (!authorized) authorized = await window.lingua.authorizeVisibleChatRead()
+      if (!valid()) return
       if (!authorized) throw new Error('Anh chưa cho phép đọc nội dung email đang hiển thị.')
       setChatReadAllowed(true)
       const snapshot = await window.lingua.readVisibleChat()
+      if (!valid()) return
       const source = snapshot?.text?.trim()
       if (!source) throw new Error('Chưa đọc được email. Mở email cần trả lời rồi thử lại.')
       if (replyAi.startsWith('chatgpt:')) {
         const allowed = await window.lingua.allowCloud()
+        if (!valid()) return
         if (!allowed) throw new Error('Anh chưa cho phép gửi email lên ChatGPT Cloud.')
         setCloudManualAllowed(true)
       }
       const res = await window.lingua.runAi('ask', JSON.stringify({
         question: 'Dựa trên email đang mở, hãy soạn một email trả lời hoàn chỉnh bằng tiếng Việt, chuyên nghiệp, lịch sự và tự nhiên. Trả lời đúng các ý chính trong email, giữ nguyên tên riêng, số liệu và thời hạn được nêu. Không tự thêm thông tin, lời hứa hoặc cam kết chưa có căn cứ. Chỉ xuất nội dung email trả lời để tôi có thể đưa vào ô soạn thư.',
         context: source.slice(0, 7500),
-      }), replyAi, 'email-reply-' + crypto.randomUUID()) as { answer?: string } | null
+      }), replyAi, reqId) as { answer?: string } | null
+      if (!valid()) return
       const answer = res?.answer?.trim()
       if (!answer) throw new Error('AI chưa tạo được nội dung trả lời.')
       setEmailReply(answer)
       setEmailReplyStatus('Đã soạn từ email đang mở. Anh rà soát nội dung trước khi gửi.')
       pushRecentResult('prompt', 'Trả lời email bằng tiếng Việt', answer)
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Chưa soạn được email trả lời.')
+      if (valid()) setError(failure instanceof Error ? failure.message : 'Chưa soạn được email trả lời.')
     } finally {
-      setEmailReplyBusy(false)
+      if (emailReplyReqRef.current === reqId) emailReplyReqRef.current = null
+      if (emailReplyGenRef.current === version) setEmailReplyBusy(false)
     }
   }
 
@@ -1015,16 +1052,20 @@ export function AiPanel({
       setError('Anh hãy chọn mô hình AI trong Cài đặt trước.')
       return
     }
+    const version = ++promptGenRef.current
+    const reqId = 'fav-prompt-' + crypto.randomUUID()
+    promptReqRef.current = reqId
+    const valid = () => promptGenRef.current === version && promptReqRef.current === reqId
     setPromptBusy(true)
     setError('')
     try {
-      // The textarea in the prompt creator contains instructions, not email
-      // content. Treating it as context made a saved prompt answer itself.
       let contextText = replyDraft.trim()
       if (useVisibleChat) {
         let authorized = await window.lingua.hasVisibleChatReadAuthorization()
+        if (!valid()) return
         if (!authorized) {
           authorized = await window.lingua.authorizeVisibleChatRead()
+          if (!valid()) return
         }
         if (!authorized) {
           setError('Anh chưa cấp quyền đọc nội dung chat/email đang hiển thị.')
@@ -1032,6 +1073,7 @@ export function AiPanel({
         }
         setChatReadAllowed(true)
         const snapshot = await window.lingua.readVisibleChat()
+        if (!valid()) return
         if (!snapshot?.text?.trim()) {
           setError('Chưa đọc được nội dung chat/email đang mở để xử lý.')
           return
@@ -1046,12 +1088,12 @@ export function AiPanel({
         const allowed = await (useVisibleChat
           ? window.lingua.allowBackgroundCloud()
           : window.lingua.allowCloud())
+        if (!valid()) return
         if (!allowed) {
           setError('Anh chưa cấp quyền gửi nội dung lên ChatGPT Cloud.')
           return
         }
       }
-      const reqId = 'fav-prompt-' + Date.now()
       const res = (await window.lingua.runAi(
         'ask',
         JSON.stringify({
@@ -1061,6 +1103,7 @@ export function AiPanel({
         replyAi,
         reqId,
       )) as { answer?: string } | null
+      if (!valid()) return
       const ans = res?.answer?.trim() || ''
       if (ans) {
         setPromptAnswer(ans)
@@ -1069,9 +1112,10 @@ export function AiPanel({
         pushRecentResult('prompt', title, ans)
       }
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Chưa chạy được Prompt.')
+      if (valid()) setError(failure instanceof Error ? failure.message : 'Chưa chạy được Prompt.')
     } finally {
-      setPromptBusy(false)
+      if (promptReqRef.current === reqId) promptReqRef.current = null
+      if (promptGenRef.current === version) setPromptBusy(false)
     }
   }
 
@@ -1322,7 +1366,11 @@ export function AiPanel({
             {/* Section 1: Tasks & Context Summary */}
             <div style={{ display: showTasksSection && chatCapable ? 'block' : 'none' }}>
               {chatCapable && (
-                <TaskSuggestions service={service} model={replyAi} active={workspaceActive} />
+                <TaskSuggestions
+                  service={service}
+                  model={replyAi}
+                  active={workspaceActive && showTasksSection && mode === 'translate'}
+                />
               )}
             </div>
 
@@ -1478,7 +1526,7 @@ export function AiPanel({
                 ))}
               </div>
 
-              <label htmlFor="reply-composer-input">Ý trả lời (tiếng Việt)</label>
+              <label htmlFor="reply-composer-input">Ý trả lời (tiếng Việt · Ctrl+Enter để dịch nhanh)</label>
               <textarea
                 ref={replyDraftRef}
                 id="reply-composer-input"
@@ -1487,6 +1535,13 @@ export function AiPanel({
                 onChange={event => {
                   setReplyDraft(event.target.value)
                   cancelActiveRequest()
+                }}
+                onKeyDown={event => {
+                  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !busy && replyAi) {
+                    event.preventDefault()
+                    if (replyDraft.trim().length >= 2) void translateReplyDraft()
+                    else if (chatCapable) void sendContextualReplyRequest()
+                  }
                 }}
                 placeholder="Ví dụ: Tôi sẽ kiểm tra lại và phản hồi vào sáng mai."
               />
@@ -1523,6 +1578,34 @@ export function AiPanel({
                     onClick={() => void sendContextualReplyRequest()}
                   >
                     {busy ? 'Đang đọc chat…' : output !== null ? 'Gợi ý lại' : 'Gợi ý 3 câu'}
+                  </button>
+                )}
+                {busy && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      cancelActiveRequest()
+                      setComposerStatus('Đã hủy yêu cầu.')
+                    }}
+                  >
+                    Hủy
+                  </button>
+                )}
+                {!busy && (replyDraft || englishPreview || output !== null) && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      invalidateReply()
+                      setReplyDraft('')
+                      setEnglishPreview('')
+                      setPreviewSource('')
+                      setPreviewConversation(null)
+                      setComposerStatus('')
+                    }}
+                  >
+                    Xóa
                   </button>
                 )}
               </div>

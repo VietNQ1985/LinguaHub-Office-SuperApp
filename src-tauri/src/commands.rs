@@ -11,8 +11,22 @@ use crate::wv;
 use crate::zalo_pc;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
+
+static GPT6_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?i)^gpt-6(?:[.-]|$)").unwrap());
+static MEETING_ID_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"^meeting-[a-zA-Z0-9-]{1,80}$").unwrap());
+static CAPTION_ID_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"^caption-[a-zA-Z0-9-]{1,80}$").unwrap());
+
+fn is_gpt6_chatgpt(model: &str) -> bool {
+    model
+        .strip_prefix("chatgpt:")
+        .map(|name| GPT6_RE.is_match(name))
+        .unwrap_or(false)
+}
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, Webview};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -2008,7 +2022,7 @@ fn cloud_provider_name(model: &str) -> Option<&'static str> {
 }
 
 fn has_cloud_consent_for_task(task: &str, manual: bool, background: bool) -> bool {
-    if task == "summary" {
+    if matches!(task, "summary" | "extractTasks" | "ask") {
         manual || background
     } else if matches!(
         task,
@@ -2047,6 +2061,7 @@ fn route(
     app: &AppHandle,
     model: &str,
     effort: Option<String>,
+    temperature: Option<f32>,
 ) -> Result<(String, Responder, &'static str), String> {
     if let Some(name) = model.strip_prefix("chatgpt:") {
         let app = app.clone();
@@ -2064,12 +2079,14 @@ fn route(
     if let Some(name) = model.strip_prefix("gemini:") {
         let secrets = app.state::<AppState>().providers.get();
         let key = secrets.gemini_key.ok_or("Chưa nhập khóa API Gemini.")?;
-        let responder: ExternalFn = Box::new(move |model, input, instructions, _| {
+        let responder: ExternalFn = Box::new(move |model, input, instructions, on_text| {
             Box::pin(crate::providers::gemini_respond(
                 key,
                 model,
                 input,
                 instructions,
+                temperature,
+                on_text,
             ))
         });
         return Ok((name.to_owned(), Responder::External(responder), "gemini"));
@@ -2079,13 +2096,15 @@ fn route(
         let (Some(url), Some(token)) = (secrets.remote_url, secrets.remote_token) else {
             return Err("Chưa nhập địa chỉ hoặc token máy AI.".into());
         };
-        let responder: ExternalFn = Box::new(move |model, input, instructions, _| {
+        let responder: ExternalFn = Box::new(move |model, input, instructions, on_text| {
             Box::pin(crate::providers::remote_respond(
                 url,
                 token,
                 model,
                 input,
                 instructions,
+                temperature,
+                on_text,
             ))
         });
         return Ok((name.to_owned(), Responder::External(responder), "remote"));
@@ -2204,22 +2223,15 @@ pub async fn ai_run(
             return Err(message.into());
         }
     }
-    let mut effort = model
-        .strip_prefix("chatgpt:")
-        .filter(|name| {
-            regex::Regex::new(r"(?i)^gpt-6(?:[.-]|$)")
-                .unwrap()
-                .is_match(name)
-        })
-        .map(|_| {
-            ai::reasoning_effort_for_task(
-                &task,
-                &state.store.reasoning_effort(),
-                &state.store.translation_reasoning_effort(),
-                state.store.fast_mode(),
-                "low",
-            )
-        });
+    let mut effort = is_gpt6_chatgpt(&model).then(|| {
+        ai::reasoning_effort_for_task(
+            &task,
+            &state.store.reasoning_effort(),
+            &state.store.translation_reasoning_effort(),
+            state.store.fast_mode(),
+            "low",
+        )
+    });
     if model.starts_with("chatgpt:")
         && (task == "reply" || task == "replyFromChat")
         && options.map(|value| value.reply_fast).unwrap_or(false)
@@ -2244,7 +2256,8 @@ pub async fn ai_run(
             .to_owned(),
         );
     }
-    let (name, responder, provider) = route(&app, &model, effort)?;
+    let temperature = (ai::is_translation_task(&task) || task == "extractTasks").then_some(0.0);
+    let (name, responder, provider) = route(&app, &model, effort, temperature)?;
     let (cancel, _guard) = register_request(&state, request_id.as_deref())?;
     let timing = Mutex::new(Timing::default());
     let on_text = match (&request_id, task.as_str()) {
@@ -2503,9 +2516,6 @@ pub async fn meeting_start(
     model: String,
 ) -> Res<Option<String>> {
     trusted(&webview)?;
-    if model.starts_with("gemini:") || model.starts_with("remote:") {
-        return Err("Dịch cuộc họp hiện chỉ dùng Ollama hoặc ChatGPT.".into());
-    }
     let current = state.lock().current.clone();
     let view = workspace::view(&app, &current).filter(|_| urls::is_meeting_service(&current));
     if model.is_empty() || model.chars().count() > 200 || view.is_none() {
@@ -2525,8 +2535,8 @@ pub async fn meeting_start(
         }
     }
     let mut cloud = false;
-    if model.starts_with("chatgpt:") {
-        let (response, _) = dialog::ask(&app, Ask::question("Dịch phụ đề bằng ChatGPT", "Gửi chữ phụ đề đang hiển thị đến OpenAI để dịch?", "Đây là quyền riêng cho cuộc họp, không dùng quyền chat hoặc nội dung nhập tay. Không gửi âm thanh. Dừng dịch để thu hồi quyền phiên này.", ["Hủy", "Cho phép"])).await;
+    if let Some(provider) = cloud_provider_name(&model) {
+        let (response, _) = dialog::ask(&app, Ask::question("Dịch phụ đề bằng dịch vụ ngoài", format!("Gửi chữ phụ đề đang hiển thị đến {provider} để dịch?"), "Đây là quyền riêng cho cuộc họp, không dùng quyền chat hoặc nội dung nhập tay. Không gửi âm thanh. Dừng dịch để thu hồi quyền phiên này.", ["Hủy", "Cho phép"])).await;
         if response != 1 {
             return Ok(None);
         }
@@ -2581,13 +2591,10 @@ pub async fn meeting_translate(
 ) -> Res<Value> {
     trusted(&webview)?;
     let (_, _, model, cloud) = valid_meeting(&app, &token)?;
-    let id_ok = regex::Regex::new(r"^meeting-[a-zA-Z0-9-]{1,80}$")
-        .unwrap()
-        .is_match(&id);
-    if text.chars().count() < 2 || text.chars().count() > 4000 || !id_ok {
+    if text.chars().count() < 2 || text.chars().count() > 4000 || !MEETING_ID_RE.is_match(&id) {
         return Err("Đoạn phụ đề không hợp lệ.".into());
     }
-    if model.starts_with("chatgpt:") && !cloud {
+    if cloud_provider_name(&model).is_some() && !cloud {
         return Err("Chưa cấp quyền cloud cho cuộc họp.".into());
     }
     let masked = if state.lock().masking {
@@ -2595,7 +2602,8 @@ pub async fn meeting_translate(
     } else {
         text
     };
-    let (name, responder, _) = route(&app, &model, Some("low".into()))?;
+    let effort = is_gpt6_chatgpt(&model).then(|| "low".to_owned());
+    let (name, responder, _) = route(&app, &model, effort, Some(0.0))?;
     let (cancel, _guard) = register_request(&state, Some(&id))?;
     let timing = Mutex::new(Timing::default());
     ai::run(
@@ -2605,7 +2613,7 @@ pub async fn meeting_translate(
         responder,
         &cancel,
         &timing,
-        None,
+        Some(stream_to_ui(&app, &id)),
     )
     .await
     .map_err(fail)
@@ -2777,9 +2785,22 @@ pub fn captions_stop(webview: Webview, state: State<AppState>, token: String) ->
         .unwrap_or(false);
     if active {
         state.loopback.stop();
-        let mut inner = state.lock();
-        inner.captions = None;
-        inner.audio_armed_until = 0;
+        {
+            let mut inner = state.lock();
+            inner.captions = None;
+            inner.audio_armed_until = 0;
+        }
+        let mut requests = state.ai_requests.lock().unwrap();
+        let caption_ids: Vec<String> = requests
+            .keys()
+            .filter(|id| id.starts_with("caption-"))
+            .cloned()
+            .collect();
+        for id in caption_ids {
+            if let Some(cancel) = requests.remove(&id) {
+                cancel.cancel();
+            }
+        }
     }
     Ok(())
 }
@@ -2795,10 +2816,7 @@ pub async fn captions_translate(
 ) -> Res<Value> {
     trusted(&webview)?;
     let (model, cloud) = valid_captions(&state, &token)?;
-    let id_ok = regex::Regex::new(r"^caption-[a-zA-Z0-9-]{1,80}$")
-        .unwrap()
-        .is_match(&id);
-    if text.chars().count() < 2 || text.chars().count() > 4000 || !id_ok {
+    if text.chars().count() < 2 || text.chars().count() > 4000 || !CAPTION_ID_RE.is_match(&id) {
         return Err("Đoạn phụ đề không hợp lệ.".into());
     }
     if cloud_provider_name(&model).is_some() && !cloud {
@@ -2809,7 +2827,8 @@ pub async fn captions_translate(
     } else {
         text
     };
-    let (name, responder, _) = route(&app, &model, Some("low".into()))?;
+    let effort = is_gpt6_chatgpt(&model).then(|| "low".to_owned());
+    let (name, responder, _) = route(&app, &model, effort, Some(0.0))?;
     let (cancel, _guard) = register_request(&state, Some(&id))?;
     let timing = Mutex::new(Timing::default());
     ai::run(

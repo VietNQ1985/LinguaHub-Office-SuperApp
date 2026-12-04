@@ -40,10 +40,25 @@ void listen<string>('app-shortcut', message => {
   queuedShortcuts.push(message.payload)
   if (queuedShortcuts.length > 10) queuedShortcuts.shift()
 })
+// Single persistent listener for AI stream deltas so early tokens are never dropped
+// while a per-request Tauri listener is still registering asynchronously.
+const aiStreamListeners = new Map<string, (delta: string) => void>()
+void listen<{ requestId: string; delta: string }>('ai-stream', message => {
+  const { requestId, delta } = message.payload || {}
+  if (typeof requestId === 'string' && typeof delta === 'string') {
+    aiStreamListeners.get(requestId)?.(delta)
+  }
+})
+
 // Shortcuts pressed while the LinguaHub UI itself has focus.
 window.addEventListener('keydown', event => {
   if (!event.ctrlKey || event.altKey || event.metaKey) return
-  const action = ({ '0': 'dashboard', '1': 'whatsapp', '2': 'teams', r: 'reload' } as Record<string, string>)[event.key.toLowerCase()]
+  const key = event.key.toLowerCase()
+  const action = event.shiftKey && key === 't'
+    ? 'tasks'
+    : !event.shiftKey
+      ? ({ '0': 'dashboard', '1': 'whatsapp', '2': 'teams', r: 'reload' } as Record<string, string>)[key]
+      : undefined
   if (!action) return
   event.preventDefault()
   for (const listener of shortcutListeners) listener(action)
@@ -179,7 +194,10 @@ window.lingua = {
   listModels: () => call('ai_models'),
   writeClipboardText: (text: string) => call('clipboard_write_text', { text }),
   runAi: (task: string, text: string, model: string, requestId?: string, options?: { replyFast: boolean }) => call('ai_run', { task, text, model, requestId: requestId ?? null, options: options ?? null }),
-  onAiStream: (requestId: string, callback: (delta: string) => void) => subscribe<{ requestId: string; delta: string }>('ai-stream', message => { if (message.requestId === requestId && typeof message.delta === 'string') callback(message.delta) }),
+  onAiStream: (requestId: string, callback: (delta: string) => void) => {
+    aiStreamListeners.set(requestId, callback)
+    return () => { if (aiStreamListeners.get(requestId) === callback) aiStreamListeners.delete(requestId) }
+  },
   cancelAi: (requestId: string) => call('ai_cancel', { requestId }),
   testNotification: () => call('notifications_test'),
   getNotificationPreferences: () => call('notifications_get'),

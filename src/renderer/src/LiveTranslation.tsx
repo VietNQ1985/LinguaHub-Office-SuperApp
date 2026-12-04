@@ -35,6 +35,12 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
   const [messages, setMessages] = useState<VisibleMessage[]>([])
   const [timings, setTimings] = useState<TimingSample[]>([])
   const [firstPartialUiSamples, setFirstPartialUiSamples] = useState<number[]>([])
+  const [skipSelf, setSkipSelf] = useState(false)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const skipSelfRef = useRef(skipSelf)
+  skipSelfRef.current = skipSelf
+  const listRef = useRef<HTMLDivElement>(null)
+  const followScroll = useRef(true)
   const cache = useRef(new TranslationCache<TranslationValue>(300, 600000))
   const workspaceVersion = useRef(0)
   const conversationVersion = useRef(0)
@@ -107,9 +113,12 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
     }
     const scheduleScan = (delay: number, trigger: ScanTrigger) => {
       if (cancelled) return
-      pendingTrigger = trigger
       const dueAt = Date.now() + delay
-      if (scanTimer !== undefined && scanDueAt <= dueAt) return
+      if (scanTimer !== undefined && scanDueAt <= dueAt) {
+        if (trigger.source === 'event' && pendingTrigger.source !== 'event') pendingTrigger = trigger
+        return
+      }
+      pendingTrigger = trigger
       if (scanTimer !== undefined) clearTimeout(scanTimer)
       scanDueAt = dueAt
       scanTimer = setTimeout(() => {
@@ -177,7 +186,7 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
             const latest = latestSnapshot.current
             if (!latest || latest.version !== version) return
             const firstPartial = partialTranslation.length === 0
-            partialTranslation = (partialTranslation + delta).slice(0, 6000)
+            partialTranslation = (partialTranslation + delta).slice(0, emailTranslation ? 120000 : 6000)
             streamingMessages.current.set(primary.key, { ...primary, partialTranslation })
             if (firstPartial) pendingFirstPartialUi.current.push({ requestId, startedAt: Date.now() })
             const updated = latest.messages.map(item => item.key === primary.key ? { ...item, partialTranslation } : item)
@@ -211,14 +220,24 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
             if (!result || !('translations' in result) || !Array.isArray(result.translations)) throw new Error('Kết quả dịch theo từng tin không hợp lệ.')
             for (const item of result.translations) {
               const source = sourceById.get(item.id)
-              if (!source || typeof item.translation !== 'string' || (item.explanation !== undefined && typeof item.explanation !== 'string')) throw new Error('Kết quả dịch không khớp tin nhắn gốc.')
+              if (!source || typeof item.translation !== 'string' || (item.explanation !== undefined && typeof item.explanation !== 'string')) continue
               const translated = { translation: item.translation, explanation: item.explanation || '' }
               values.set(source.key, translated)
               cache.current.set(activeModel, source.text, translated, Date.now(), cacheScope(source))
               failed.current.delete(failureKey(source))
               failureMessages.current.delete(failureKey(source))
             }
-            if (values.size !== sourceById.size) throw new Error('AI không trả đủ bản dịch cho các tin mới.')
+            if (values.size === 0) throw new Error('AI không trả đủ bản dịch cho các tin mới.')
+            if (values.size < sourceById.size) {
+              const detail = 'AI bỏ sót tin này trong lô dịch; bấm Dịch lại để thử.'
+              for (const source of sourceById.values()) {
+                if (!values.has(source.key)) {
+                  const key = failureKey(source)
+                  failed.current.add(key)
+                  failureMessages.current.set(key, detail)
+                }
+              }
+            }
           }
           const responseAt = Date.now()
           const firstPartialUiMs = firstPartialUiByRequest.current.get(requestId) ?? null
@@ -301,7 +320,7 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
           return
         }
         if (!result) {
-          setStatus('Chờ mở WhatsApp, Teams, Zalo, Zoom hoặc Google Meet')
+          setStatus('Chờ mở WhatsApp, Teams, Outlook, Telegram, Zalo, Zoom hoặc Google Meet')
           return
         }
         if (result.conversationId && conversationId.current && result.conversationId !== conversationId.current) {
@@ -336,8 +355,8 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
         const visible = result.messages.map((item, index): VisibleMessage => {
           const key = keys[index]
           const candidate = { key, id: item.id, text: item.text, side: item.side }
-          // Clearly Vietnamese: nothing to translate, and no AI request for it (checked before older cached results).
-          if (looksVietnamese(item.text)) return { ...candidate, status: 'not-english' as const }
+          // Clearly Vietnamese chat message (skip for Outlook bilingual emails) or own message when skipSelf is on.
+          if ((service !== 'outlook' && looksVietnamese(item.text)) || (skipSelfRef.current && item.side === 'right')) return { ...candidate, status: 'not-english' as const }
           const cached = activeModel ? cache.current.get(activeModel, item.text, capturedAt, cacheScope(candidate)) : undefined
           const failedKey = failureKey(candidate)
           if (cached) return { ...candidate, status: cached.translation.trim() ? 'translated' : 'not-english', value: cached, failureMessage: undefined }
@@ -359,8 +378,9 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
           return { ...candidate, status: 'confirming' }
         })
         const isFirstSnapshot=knownMessageKeys.size===0
-        const newKeys=keys.filter(key=>!knownMessageKeys.has(key))
-        for(const key of keys)knownMessageKeys.add(key)
+        const confirmedKeys=visible.filter(item=>item.status!=='confirming').map(item=>item.key)
+        const newKeys=confirmedKeys.filter(key=>!knownMessageKeys.has(key))
+        for(const key of confirmedKeys)knownMessageKeys.add(key)
         if(isFirstSnapshot||newKeys.length){
           const candidates=visible.filter(item=>item.status==='translating'&&(isFirstSnapshot||newKeys.includes(item.key)))
           newestPriorityKey=candidates.at(-1)?.key||newestPriorityKey
@@ -430,7 +450,6 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
       observations.clear()
       failed.current.clear()
       failureMessages.current.clear()
-      cache.current.clear()
       cancelBatch()
       setEnabled(false)
       setBackgroundCloudAccess(null)
@@ -459,7 +478,7 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
       failed.current.clear()
       failureMessages.current.clear()
     }
-  }, [active, enabled, activeModel, model])
+  }, [active, enabled, activeModel, model, service])
 
   useLayoutEffect(() => {
     const pending = pendingUiTimings.current.splice(0)
@@ -469,7 +488,33 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
     if (firstPartials.length) setFirstPartialUiSamples(current => [...current, ...firstPartials.map(partial => Math.max(0, Date.now() - partial.startedAt))].slice(-40))
   }, [messages])
 
+  useEffect(() => {
+    if (followScroll.current && listRef.current) {
+      listRef.current.scrollTop = listRef.current.scrollHeight
+    }
+  }, [messages])
+
   useEffect(() => () => { void window.lingua.stopVisibleChatRead() }, [])
+
+  const copyTranslation = async (key: string, text: string) => {
+    try {
+      await window.lingua.writeClipboardText(text)
+      setCopiedKey(key)
+      setTimeout(() => setCopiedKey(current => current === key ? null : current), 1500)
+    } catch {
+      setStatus('Không sao chép được bản dịch.')
+    }
+  }
+
+  const retranslateItem = (item: VisibleMessage) => {
+    if (!activeModel) return
+    const scope = translationCacheScope(conversationId.current || '', item.id)
+    cache.current.delete(activeModel, item.text, scope)
+    const fKey = JSON.stringify([activeModel, scope, item.text])
+    failed.current.delete(fKey)
+    failureMessages.current.delete(fKey)
+    window.dispatchEvent(new Event('linguahub:retry-translation'))
+  }
 
   const toggle = async () => {
     if (enabled) {
@@ -504,12 +549,16 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
 
     {hasFailures && <button type="button" className="retry-button" onClick={() => { failed.current.clear(); failureMessages.current.clear(); setStatus('Đang thử dịch lại các tin chưa thành công…'); window.dispatchEvent(new Event('linguahub:retry-translation')) }}>↻ Thử dịch lại các tin chưa thành công</button>}
 
-    <div className="translation-list" aria-label="Danh sách bản dịch">
-      {skippedCount > 0 && <p className="translation-skipped">Đã bỏ qua {skippedCount} tin không phải tiếng Anh</p>}
+    <div className="translation-list" aria-label="Danh sách bản dịch" ref={listRef} onScroll={event => { const el = event.currentTarget; followScroll.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60 }}>
+      {skippedCount > 0 && <p className="translation-skipped">Đã bỏ qua {skippedCount} tin không cần dịch</p>}
       {translatableMessages.map(item => <article className={`${item.side === 'right' ? 'translation-message translation-message-self' : item.side === 'left' ? 'translation-message translation-message-other' : 'translation-message'}${service === 'outlook' ? ' translation-message-email' : ''}`} key={item.key}>
         {item.value?.translation.trim()
           ? <>
               <p className="translation-vietnamese" lang="vi">{item.value.translation}</p>
+              <div className="translation-card-actions">
+                <button type="button" className="text-button" onClick={() => void copyTranslation(item.key, item.value!.translation)}>{copiedKey === item.key ? 'Đã chép' : 'Sao chép'}</button>
+                <button type="button" className="text-button" onClick={() => retranslateItem(item)}>Dịch lại</button>
+              </div>
               <details className="translation-details">
                 <summary>Xem câu gốc{item.value.explanation ? ' và giải thích' : ''}</summary>
                 <p className="translation-source">{item.text}</p>
@@ -519,6 +568,7 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
           : <>
               <p className={item.partialTranslation ? 'translation-vietnamese translation-streaming' : 'translation-original'} lang={item.partialTranslation ? 'vi' : undefined}>{item.partialTranslation || item.text}</p>
               <p className="translation-wait">{item.partialTranslation ? 'Đang nhận bản dịch…' : item.status === 'needs-review' ? 'Chưa đọc rõ — kiểm tra lại' : item.status === 'waiting-consent' ? 'Chờ cho phép ChatGPT' : item.status === 'waiting-model' ? 'Chọn dịch vụ AI' : item.status === 'failed' ? `Dịch chưa thành công: ${item.failureMessage || 'Chưa có mã lỗi chi tiết.'}` : item.status === 'confirming' ? 'Đang kiểm tra tin mới…' : 'Đang dịch…'}</p>
+              {item.status === 'failed' && <div className="translation-card-actions"><button type="button" className="text-button" onClick={() => retranslateItem(item)}>↻ Dịch lại</button></div>}
               {item.partialTranslation && <details className="translation-details"><summary>Xem câu gốc</summary><p className="translation-source">{item.text}</p></details>}
             </>}
       </article>)}
@@ -526,8 +576,9 @@ export function LiveTranslation({ model, active=true, service='whatsapp' }: { mo
     </div>
 
     {/* Advanced info only once there is something to show: the text read and speed measurements. */}
-    {(messages.length > 0 || timings.length > 0) && <details className="visible-chat-settings">
+    {(messages.length > 0 || timings.length > 0 || enabled) && <details className="visible-chat-settings">
       <summary>Nâng cao</summary>
+      {service !== 'outlook' && <label className="checkbox-label"><input type="checkbox" checked={skipSelf} onChange={event => { setSkipSelf(event.target.checked); window.dispatchEvent(new Event('linguahub:retry-translation')) }} /> Bỏ qua tin nhắn của tôi (chỉ dịch tin người khác)</label>}
       {messages.length > 0 && <details><summary>Xem chữ đã đọc</summary><pre>{messages.map(item => item.text).join('\n')}</pre></details>}
       {timings.length > 0 && <details>
         <summary>Chẩn đoán tốc độ ({timings.length} mẫu)</summary>
