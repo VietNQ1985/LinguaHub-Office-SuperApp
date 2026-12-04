@@ -1,0 +1,68 @@
+name: Android Interpreter CI & APK
+
+on:
+  push:
+    branches: [develop, main, 'codex/**']
+    paths:
+      - 'apps/android/**'
+      - '.github/workflows/android.yml'
+    tags:
+      - 'android-v*'
+  pull_request:
+    paths:
+      - 'apps/android/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/android
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Rename APK for distribution
+        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/LinguaHub-Interpreter-0.1.0.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LinguaHub-Interpreter-Android-APK
+          path: apps/android/app/build/outputs/apk/debug/LinguaHub-Interpreter-0.1.0.apk
+          if-no-files-found: error
+
+      - name: Publish Android Release on Tag
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          APK="app/build/outputs/apk/debug/LinguaHub-Interpreter-0.1.0.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" --title "LinguaHub AI Interpreter Android $TAG" --latest=false --generate-notes
+          fi
