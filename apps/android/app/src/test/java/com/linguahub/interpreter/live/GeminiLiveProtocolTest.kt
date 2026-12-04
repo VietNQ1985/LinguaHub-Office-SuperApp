@@ -115,4 +115,34 @@ class GeminiLiveProtocolTest {
         assertTrue(enId.contains("Bahasa Indonesia"))
         assertTrue(enId.contains("ERP"))
     }
+
+    @Test
+    fun parsesAndPrioritizesBidiLiveModels() {
+        val raw = """
+            {
+              "models": [
+                {
+                  "name": "models/gemini-2.5-pro",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-2.0-flash-live-001",
+                  "supportedGenerationMethods": ["bidiGenerateContent"]
+                },
+                {
+                  "name": "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                  "supportedGenerationMethods": ["generateContent", "bidiGenerateContent"]
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = GeminiLiveProtocol.parseLiveModelsResponse(raw)
+        assertEquals(
+            listOf(
+                "gemini-2.5-flash-native-audio-preview-12-2025",
+                "gemini-2.0-flash-live-001",
+            ),
+            parsed,
+        )
+    }
 }

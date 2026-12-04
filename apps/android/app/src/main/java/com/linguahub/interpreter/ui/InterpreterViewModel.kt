@@ -30,6 +30,9 @@ data class InterpreterUiState(
     val faceToFaceMode: Boolean = false,
     val showSettings: Boolean = false,
     val errorMessage: String? = null,
+    val availableModels: List<String> = emptyList(),
+    val isLoadingModels: Boolean = false,
+    val modelsStatus: String? = null,
 )
 
 class InterpreterViewModel(application: Application) : AndroidViewModel(application) {
@@ -129,6 +132,44 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
 
     fun openSettings() {
         _uiState.update { it.copy(showSettings = true) }
+        val key = _uiState.value.settings.apiKey.trim()
+        if (key.isNotBlank() && _uiState.value.availableModels.isEmpty()) {
+            loadLiveModels(key)
+        }
+    }
+
+    fun loadLiveModels(apiKey: String) {
+        val key = apiKey.trim()
+        if (key.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    isLoadingModels = false,
+                    availableModels = emptyList(),
+                    modelsStatus = "Nhập khóa API Gemini để tự động tải danh sách model.",
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(isLoadingModels = true, modelsStatus = "Đang tải danh sách model từ Gemini…") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = liveClient.fetchLiveModels(key)
+            result.onSuccess { models ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingModels = false,
+                        availableModels = models,
+                        modelsStatus = "Đã tải ${models.size} model hỗ trợ Gemini Live.",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingModels = false,
+                        modelsStatus = err.message ?: "Không tải được danh sách model.",
+                    )
+                }
+            }
+        }
     }
 
     fun closeSettings() {

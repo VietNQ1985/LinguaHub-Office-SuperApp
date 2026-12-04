@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
                     onOpenSettings = { viewModel.openSettings() },
                     onCloseSettings = { viewModel.closeSettings() },
                     onSaveSettings = { viewModel.updateSettings(it) },
+                    onLoadModels = { viewModel.loadLiveModels(it) },
                     onDismissError = { viewModel.clearError() },
                 )
             }

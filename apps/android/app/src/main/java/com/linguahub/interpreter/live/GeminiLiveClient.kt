@@ -34,6 +34,7 @@ class GeminiLiveClient(
         }
         val request = Request.Builder()
             .url(GeminiLiveProtocol.buildWebSocketUrl(key))
+            .header("x-goog-api-key", key)
             .build()
 
         webSocket = httpClient.newWebSocket(
@@ -105,5 +106,39 @@ class GeminiLiveClient(
         val current = webSocket
         webSocket = null
         current?.close(1000, "User stopped")
+    }
+
+    fun fetchLiveModels(apiKey: String): Result<List<String>> {
+        val key = apiKey.trim()
+        if (key.isBlank()) {
+            return Result.failure(IllegalArgumentException("Chưa nhập khóa API Gemini."))
+        }
+        val request = Request.Builder()
+            .url(GeminiLiveProtocol.MODELS_API_URL)
+            .header("x-goog-api-key", key)
+            .get()
+            .build()
+        return try {
+            httpClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val code = response.code
+                    val msg = when (code) {
+                        400, 401, 403 -> "Khóa API không hợp lệ hoặc chưa có quyền ($code)."
+                        429 -> "Đã chạm hạn mức API (429)."
+                        else -> "Không tải được danh sách model (HTTP $code)."
+                    }
+                    return Result.failure(IllegalStateException(msg))
+                }
+                val models = GeminiLiveProtocol.parseLiveModelsResponse(body)
+                if (models.isEmpty()) {
+                    Result.failure(IllegalStateException("Không tìm thấy model hỗ trợ Gemini Live cho key này."))
+                } else {
+                    Result.success(models)
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(e.message ?: "Lỗi mạng khi tải danh sách model."))
+        }
     }
 }

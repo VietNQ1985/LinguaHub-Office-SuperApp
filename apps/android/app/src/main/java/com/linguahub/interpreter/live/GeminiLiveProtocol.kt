@@ -19,9 +19,42 @@ sealed class LiveServerEvent {
 object GeminiLiveProtocol {
     const val WS_BASE_URL =
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    const val MODELS_API_URL =
+        "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
 
     fun buildWebSocketUrl(apiKey: String): String =
         "$WS_BASE_URL?key=${apiKey.trim()}"
+
+    fun parseLiveModelsResponse(rawJson: String): List<String> {
+        val root = try {
+            JSONObject(rawJson)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val models = root.optJSONArray("models") ?: return emptyList()
+        val liveModels = mutableListOf<String>()
+        for (i in 0 until models.length()) {
+            val item = models.optJSONObject(i) ?: continue
+            val methods = item.optJSONArray("supportedGenerationMethods") ?: continue
+            var supportsBidi = false
+            for (j in 0 until methods.length()) {
+                if (methods.optString(j).equals("bidiGenerateContent", ignoreCase = true)) {
+                    supportsBidi = true
+                    break
+                }
+            }
+            if (!supportsBidi) continue
+            val name = item.optString("name").removePrefix("models/").trim()
+            if (name.isNotEmpty()) {
+                liveModels.add(name)
+            }
+        }
+        return liveModels.sortedWith(
+            compareByDescending<String> { it.contains("native-audio", ignoreCase = true) }
+                .thenByDescending { it.contains("2.5-flash", ignoreCase = true) }
+                .thenBy { it },
+        )
+    }
 
     fun normalizeModelName(model: String): String {
         val trimmed = model.trim().ifEmpty { InterpreterSettings.DEFAULT_LIVE_MODEL }

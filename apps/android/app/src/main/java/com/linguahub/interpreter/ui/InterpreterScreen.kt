@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
@@ -38,6 +39,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
@@ -80,6 +82,7 @@ import com.linguahub.interpreter.model.InterpretationDirection
 import com.linguahub.interpreter.model.InterpreterSettings
 import com.linguahub.interpreter.model.LiveVoice
 import com.linguahub.interpreter.model.TranscriptTurn
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,6 +98,7 @@ fun InterpreterScreen(
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
     onSaveSettings: (InterpreterSettings) -> Unit,
+    onLoadModels: (String) -> Unit,
     onDismissError: () -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -266,6 +270,10 @@ fun InterpreterScreen(
         ModalBottomSheet(onDismissRequest = onCloseSettings) {
             SettingsSheetContent(
                 initial = state.settings,
+                availableModels = state.availableModels,
+                isLoadingModels = state.isLoadingModels,
+                modelsStatus = state.modelsStatus,
+                onLoadModels = onLoadModels,
                 onSave = {
                     onSaveSettings(it)
                     onCloseSettings()
@@ -482,6 +490,10 @@ private fun ControlDock(
 @Composable
 private fun SettingsSheetContent(
     initial: InterpreterSettings,
+    availableModels: List<String>,
+    isLoadingModels: Boolean,
+    modelsStatus: String?,
+    onLoadModels: (String) -> Unit,
     onSave: (InterpreterSettings) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -493,6 +505,22 @@ private fun SettingsSheetContent(
     var captureMode by remember { mutableStateOf(initial.captureMode) }
     var muteWhileAi by remember { mutableStateOf(initial.muteMicWhileAiSpeaks) }
     var erpGlossary by remember { mutableStateOf(initial.businessErpGlossary) }
+
+    // Auto-load Live models shortly after the user pastes or edits their API key.
+    LaunchedEffect(apiKey) {
+        val trimmed = apiKey.trim()
+        if (trimmed.length >= 20) {
+            delay(600)
+            onLoadModels(trimmed)
+        }
+    }
+
+    // If the currently saved model is not in the fetched list, auto-select the best Live model.
+    LaunchedEffect(availableModels) {
+        if (availableModels.isNotEmpty() && model.trim() !in availableModels) {
+            model = availableModels.first()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -526,8 +554,38 @@ private fun SettingsSheetContent(
             onValueChange = { model = it },
             label = { Text("Model Gemini Live") },
             singleLine = true,
+            trailingIcon = {
+                if (isLoadingModels) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    IconButton(onClick = { onLoadModels(apiKey) }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Tải danh sách model",
+                        )
+                    }
+                }
+            },
+            supportingText = modelsStatus?.let { status ->
+                { Text(status, style = MaterialTheme.typography.labelSmall) }
+            },
             modifier = Modifier.fillMaxWidth(),
         )
+
+        if (availableModels.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                availableModels.take(6).forEach { candidate ->
+                    FilterChip(
+                        selected = model.trim() == candidate,
+                        onClick = { model = candidate },
+                        label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
+            }
+        }
 
         Text("Chiều phiên dịch", style = MaterialTheme.typography.labelLarge)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
