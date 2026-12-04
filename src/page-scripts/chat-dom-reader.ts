@@ -39,7 +39,7 @@ function readVisibleChatPage(service: ChatService): ChatDomSnapshot {
       const walk = (node: Node, preserveWhitespace = false) => {
         if (node.nodeType === Node.TEXT_NODE) {
           const raw = node.textContent?.replace(/\u00a0/g, ' ').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ') || ''
-          const value = preserveWhitespace ? raw : raw.replace(/\s+/g, ' ')
+          const value = preserveWhitespace ? raw : raw.replace(/[ \t]+/g, ' ')
           if (value.trim() || (preserveWhitespace && value)) {
             if (!preserveWhitespace) {
               const prev = chunks.at(-1) || ''

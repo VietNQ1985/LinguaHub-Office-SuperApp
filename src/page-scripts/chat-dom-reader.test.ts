@@ -226,7 +226,7 @@ test('Outlook prioritizes expanded UniqueMessageBody over inbox and misleading d
 
 test('Outlook preserves email paragraphs, ordered and unordered list items',()=>{
  const {dom,result}=runPageScript(`<main aria-label="Reading pane"><div id="UniqueMessageBody_3" role="document"><p>Dear Mr. Bac,</p><p>Thank you for providing the form.</p><p>We reviewed it and need clarification:</p><ol><li>Supplier information</li><li>Company name</li></ol><ul><li>First batch</li><li>Second batch</li></ul><p>Best regards,</p></div></main>`, 'outlook')
- expect(result.messages[0].text).toBe('Dear Mr. Bac,\n\nThank you for providing the form.\n\nWe reviewed it and need clarification:\n\n1.\nSupplier information\n\n2.\nCompany name\n\n•\nFirst batch\n\n•\nSecond batch\n\nBest regards,')
+ expect(result.messages[0].text).toBe('Dear Mr. Bac,\n\nThank you for providing the form.\n\nWe reviewed it and need clarification:\n\n1. Supplier information\n2. Company name\n• First batch\n• Second batch\n\nBest regards,')
  dom.window.close()
 })
 
