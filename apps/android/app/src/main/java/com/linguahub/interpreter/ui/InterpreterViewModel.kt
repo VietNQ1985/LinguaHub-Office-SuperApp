@@ -37,13 +37,13 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
     private val _uiState = MutableStateFlow(InterpreterUiState(settings = prefs.load()))
     val uiState: StateFlow<InterpreterUiState> = _uiState.asStateFlow()
 
-    private val audioEngine = AudioEngine(
+    private val audioEngine: AudioEngine = AudioEngine(
         scope = viewModelScope,
         onPcmChunk = { chunk -> liveClient.sendPcm16k(chunk) },
         onMicLevel = { level -> _uiState.update { it.copy(micLevel = level) } },
     )
 
-    private val liveClient = GeminiLiveClient(
+    private val liveClient: GeminiLiveClient = GeminiLiveClient(
         onEvent = ::handleLiveEvent,
         onClosed = { reason ->
             viewModelScope.launch(Dispatchers.Main) {
