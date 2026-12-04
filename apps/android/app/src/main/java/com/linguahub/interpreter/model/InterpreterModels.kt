@@ -4,6 +4,10 @@ enum class InterpretationDirection(val label: String, val shortLabel: String) {
     AUTO_VI_EN("Tự động Việt ↔ Anh", "Việt ↔ Anh"),
     VI_TO_EN("Tiếng Việt → Tiếng Anh", "Việt → Anh"),
     EN_TO_VI("Tiếng Anh → Tiếng Việt", "Anh → Việt"),
+    AUTO_VI_ID("Tự động Việt ↔ Indo", "Việt ↔ Indo"),
+    VI_TO_ID("Tiếng Việt → Tiếng Indo", "Việt → Indo"),
+    ID_TO_VI("Tiếng Indo → Tiếng Việt", "Indo → Việt"),
+    AUTO_EN_ID("Tự động Anh ↔ Indo", "Anh ↔ Indo"),
 }
 
 enum class LiveVoice(val apiName: String, val label: String) {

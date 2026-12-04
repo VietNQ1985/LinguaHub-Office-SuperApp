@@ -45,6 +45,24 @@ object GeminiLiveProtocol {
             InterpretationDirection.EN_TO_VI ->
                 "You are a simultaneous voice interpreter from English to Vietnamese. " +
                     "Immediately speak ONLY the natural, accurate Vietnamese translation of what the user says in English."
+
+            InterpretationDirection.AUTO_VI_ID ->
+                "You are a simultaneous bidirectional voice interpreter between Vietnamese and Indonesian (Bahasa Indonesia). " +
+                    "When you hear Vietnamese, immediately speak ONLY the natural, accurate Indonesian translation. " +
+                    "When you hear Indonesian, immediately speak ONLY the natural, accurate Vietnamese translation."
+
+            InterpretationDirection.VI_TO_ID ->
+                "You are a simultaneous voice interpreter from Vietnamese to Indonesian (Bahasa Indonesia). " +
+                    "Immediately speak ONLY the natural, accurate Indonesian translation of what the user says in Vietnamese."
+
+            InterpretationDirection.ID_TO_VI ->
+                "You are a simultaneous voice interpreter from Indonesian (Bahasa Indonesia) to Vietnamese. " +
+                    "Immediately speak ONLY the natural, accurate Vietnamese translation of what the user says in Indonesian."
+
+            InterpretationDirection.AUTO_EN_ID ->
+                "You are a simultaneous bidirectional voice interpreter between English and Indonesian (Bahasa Indonesia). " +
+                    "When you hear English, immediately speak ONLY the natural, accurate Indonesian translation. " +
+                    "When you hear Indonesian, immediately speak ONLY the natural, accurate English translation."
         }
 
         val strictRules =

@@ -530,13 +530,17 @@ private fun SettingsSheetContent(
         )
 
         Text("Chiều phiên dịch", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            InterpretationDirection.entries.forEach { item ->
-                FilterChip(
-                    selected = direction == item,
-                    onClick = { direction = item },
-                    label = { Text(item.shortLabel) },
-                )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            InterpretationDirection.entries.chunked(2).forEach { pair ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pair.forEach { item ->
+                        FilterChip(
+                            selected = direction == item,
+                            onClick = { direction = item },
+                            label = { Text(item.shortLabel) },
+                        )
+                    }
+                }
             }
         }
 

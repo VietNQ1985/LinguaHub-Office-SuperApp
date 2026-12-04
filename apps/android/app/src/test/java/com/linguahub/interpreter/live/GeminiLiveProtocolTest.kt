@@ -97,4 +97,22 @@ class GeminiLiveProtocolTest {
         val events = GeminiLiveProtocol.parseServerEvents("""{"error":{"message":"Quota exceeded"}}""")
         assertEquals(listOf(LiveServerEvent.Error("Quota exceeded")), events)
     }
+
+    @Test
+    fun buildsIndonesianDirectionInstructions() {
+        val viId = GeminiLiveProtocol.buildSystemInstruction(
+            direction = InterpretationDirection.AUTO_VI_ID,
+            businessErpGlossary = false,
+        )
+        assertTrue(viId.contains("Vietnamese"))
+        assertTrue(viId.contains("Indonesian"))
+
+        val enId = GeminiLiveProtocol.buildSystemInstruction(
+            direction = InterpretationDirection.AUTO_EN_ID,
+            businessErpGlossary = true,
+        )
+        assertTrue(enId.contains("English"))
+        assertTrue(enId.contains("Bahasa Indonesia"))
+        assertTrue(enId.contains("ERP"))
+    }
 }
