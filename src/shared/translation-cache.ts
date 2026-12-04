@@ -13,5 +13,6 @@ export class TranslationCache<T=string> {
     this.entries.delete(key);this.entries.set(key,{value,expires:now+this.ttlMs})
     while(this.entries.size>this.capacity){const oldest=this.entries.keys().next().value;if(oldest===undefined)break;this.entries.delete(oldest)}
   }
+  delete(model:string,text:string,scope=''){this.entries.delete(JSON.stringify([model,scope,text]))}
   clear(){this.entries.clear()}
 }

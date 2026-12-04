@@ -1,8 +1,6 @@
 export const CHAT_CHANGE_DEBOUNCE_MS = 90
 
 const chatRootSelectors = [
-  '[role="document"]',
-  '[data-testid="message-body"]',
   '#main [data-testid="conversation-panel-messages"]',
   '#main [aria-label*="message list" i]',
   '[data-tid="message-pane-list-viewport"]',
@@ -17,10 +15,12 @@ const chatRootSelectors = [
   '#messageViewScroll',
   '.chat.active .bubbles .bubbles-inner:not(.bubbles-remover)',
   '.MessageList',
+  '[data-testid="message-body"]',
   '[aria-label*="chat message" i]',
   '[aria-label*="in-call message" i]',
   '[role="log"]',
   '#main',
+  '[role="document"]',
 ]
 const headerSelectors = ['header#header .header-title', '#main header', '#main [data-testid="conversation-info-header"]', '[data-tid="chat-pane-header"]', 'main header']
 const chatRootSelector = chatRootSelectors.join(',')
@@ -87,6 +87,8 @@ export function observeVisibleChatChanges(onChange: (observedAt: number) => void
 
   refreshRoots()
   const discoveryObserver = new MutationObserver(records => {
+    // Fast path: when both bound roots are still mounted, avoid expensive selector matching on every DOM tick.
+    if (chatRoot && header && chatRoot.isConnected && header.isConnected) return
     let shouldRefresh = false
     for (const record of records) {
       const target = getElement(record.target)

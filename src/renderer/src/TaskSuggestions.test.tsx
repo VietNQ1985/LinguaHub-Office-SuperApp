@@ -51,6 +51,6 @@ test('shows a cloud permission action and asks before sending selected email to 
   const suggest=[...dom.window.document.querySelectorAll('button')].find(button=>button.textContent?.includes('Gợi ý công việc'))!
   await act(async()=>suggest.click())
   expect(allowBackgroundCloud).toHaveBeenCalledTimes(2)
-  expect(run).toHaveBeenCalledWith('summary',snapshot.text,'chatgpt:gpt-6-luna',expect.any(String))
+  expect(run).toHaveBeenCalledWith('extractTasks',snapshot.text,'chatgpt:gpt-6-luna',expect.any(String))
  }finally{await act(async()=>root.unmount());dom.window.close();vi.unstubAllGlobals()}
 })

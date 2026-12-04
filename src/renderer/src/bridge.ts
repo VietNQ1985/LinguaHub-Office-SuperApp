@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import type { UnreadCounts } from '../../shared/workspace-unread'
+import type { PdfExportResult } from './pdfExport'
 
 // window.lingua for the Tauri build: the same API the Electron preload exposed, implemented with
 // Tauri commands (src-tauri/src/commands.rs) and events. Components keep calling window.lingua.*.
@@ -22,6 +23,9 @@ function subscribe<T>(event: string, handler: (payload: T) => void) {
 
 const shortcutListeners = new Set<(action: string) => void>()
 for(const event of ['web-tab-created','web-tab-updated','web-tab-navigated'])void listen(event,message=>window.dispatchEvent(new CustomEvent('linguahub:'+event,{detail:message.payload})))
+void listen('erp-focus-toggle', () => window.dispatchEvent(new Event('linguahub:erp-focus-toggle')))
+void listen('erp-quick-chat', message => window.dispatchEvent(new CustomEvent('linguahub:erp-quick-chat', { detail: message.payload })))
+void listen('erp-panel-state', message => window.dispatchEvent(new CustomEvent('linguahub:erp-panel-state', {detail: message.payload})))
 void listen<{ tabId: string; origin: string; username: string; password: string }>(
   'erp-credential-proposal',
   message =>
@@ -36,10 +40,25 @@ void listen<string>('app-shortcut', message => {
   queuedShortcuts.push(message.payload)
   if (queuedShortcuts.length > 10) queuedShortcuts.shift()
 })
+// Single persistent listener for AI stream deltas so early tokens are never dropped
+// while a per-request Tauri listener is still registering asynchronously.
+const aiStreamListeners = new Map<string, (delta: string) => void>()
+void listen<{ requestId: string; delta: string }>('ai-stream', message => {
+  const { requestId, delta } = message.payload || {}
+  if (typeof requestId === 'string' && typeof delta === 'string') {
+    aiStreamListeners.get(requestId)?.(delta)
+  }
+})
+
 // Shortcuts pressed while the LinguaHub UI itself has focus.
 window.addEventListener('keydown', event => {
   if (!event.ctrlKey || event.altKey || event.metaKey) return
-  const action = ({ '0': 'dashboard', '1': 'whatsapp', '2': 'teams', r: 'reload' } as Record<string, string>)[event.key.toLowerCase()]
+  const key = event.key.toLowerCase()
+  const action = event.shiftKey && key === 't'
+    ? 'tasks'
+    : !event.shiftKey
+      ? ({ '0': 'dashboard', '1': 'whatsapp', '2': 'teams', r: 'reload' } as Record<string, string>)[key]
+      : undefined
   if (!action) return
   event.preventDefault()
   for (const listener of shortcutListeners) listener(action)
@@ -65,6 +84,7 @@ window.lingua = {
   createPdfSigningCertificate: () => call('pdf_export_create_signing_certificate'),
   listPdfExportSource: () => call('pdf_export_list_source'),
   convertToPdf: (path: string, fileName: string) => call('pdf_export_convert', {path, fileName}),
+  mergePdfOutputs: (paths: string[], fileName: string) => call<PdfExportResult>('pdf_export_merge', {paths, fileName}),
   scanErpPageAttachments: (tabId: string) => call('pdf_export_scan_erp_page', { tabId }),
   convertErpAttachmentToPdf: (
     tabId: string,
@@ -94,7 +114,11 @@ window.lingua = {
     return () => { shortcutListeners.delete(callback) }
   },
   reloadWorkspace: () => call('workspace_reload'),
-  setWorkspacePanelLayout: (panelWidth, collapsed, persist = false) => { void call('workspace_panel_layout', { panelWidth, collapsed, persist }).catch(() => {}) },
+  setWorkspacePanelLayout: (panelWidth, collapsed, persist = false, pinned) => { void call('workspace_panel_layout', { panelWidth, collapsed, persist, pinned }).catch(() => {}) },
+  setWorkspaceFocusMode: enabled => call('workspace_focus_mode', { enabled }),
+  setWorkspaceQuickChat: service => call('workspace_quick_chat', { service }),
+  setWorkspaceErpTabsPosition: bottom => call('workspace_erp_tabs_position', { bottom }),
+  getWorkspaceFocusPanelState: () => call('workspace_focus_panel_state'),
   setWorkspaceSidebarLayout: collapsed => { void call('workspace_sidebar_layout', { collapsed }).catch(() => {}) },
   setWorkspaceServiceTabsLayout: visible => call('workspace_service_tabs_layout', { visible }),
   setMasking: (enabled: boolean) => call('privacy_masking', { enabled }),
@@ -170,7 +194,10 @@ window.lingua = {
   listModels: () => call('ai_models'),
   writeClipboardText: (text: string) => call('clipboard_write_text', { text }),
   runAi: (task: string, text: string, model: string, requestId?: string, options?: { replyFast: boolean }) => call('ai_run', { task, text, model, requestId: requestId ?? null, options: options ?? null }),
-  onAiStream: (requestId: string, callback: (delta: string) => void) => subscribe<{ requestId: string; delta: string }>('ai-stream', message => { if (message.requestId === requestId && typeof message.delta === 'string') callback(message.delta) }),
+  onAiStream: (requestId: string, callback: (delta: string) => void) => {
+    aiStreamListeners.set(requestId, callback)
+    return () => { if (aiStreamListeners.get(requestId) === callback) aiStreamListeners.delete(requestId) }
+  },
   cancelAi: (requestId: string) => call('ai_cancel', { requestId }),
   testNotification: () => call('notifications_test'),
   getNotificationPreferences: () => call('notifications_get'),
