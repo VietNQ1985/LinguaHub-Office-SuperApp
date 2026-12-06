@@ -106,6 +106,9 @@ fun InterpreterScreen(
     onDownloadOfflineModel: () -> Unit,
     onDeleteOfflineModel: () -> Unit,
     onRunOfflineBenchmark: () -> Unit,
+    onDownloadMlKitModels: () -> Unit,
+    onDeleteMlKitModels: () -> Unit,
+    onRunMlKitBenchmark: () -> Unit,
     onSpeakTurn: (String, String) -> Unit,
     onToggleFaceToFace: () -> Unit,
     onClearTurns: () -> Unit,
@@ -229,7 +232,13 @@ fun InterpreterScreen(
                 }
             }
 
-            if (state.settings.engineMode == EngineMode.HYMT_OFFLINE && !state.offlineModelReady) {
+            if (state.settings.engineMode == EngineMode.MLKIT_OFFLINE && !state.mlKitReadyForDirection) {
+                MlKitSetupBanner(
+                    downloading = state.mlKitDownloading,
+                    statusNote = state.mlKitStatusNote,
+                    onDownload = onDownloadMlKitModels,
+                )
+            } else if (state.settings.engineMode == EngineMode.HYMT_OFFLINE && !state.offlineModelReady) {
                 OfflineModelSetupBanner(
                     downloading = state.offlineDownloading,
                     progress = state.offlineDownloadProgress,
@@ -255,10 +264,10 @@ fun InterpreterScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = if (state.settings.engineMode == EngineMode.HYMT_OFFLINE) {
-                                "Phiên dịch ngoại tuyến (HY-MT1.5 1.25-bit)"
-                            } else {
-                                "Phiên dịch giọng nói trực tiếp"
+                            text = when (state.settings.engineMode) {
+                                EngineMode.MLKIT_OFFLINE -> "Phiên dịch Offline Siêu Nhanh (~0.2s)"
+                                EngineMode.HYMT_OFFLINE -> "Phiên dịch ngoại tuyến (HY-MT1.5 1.25-bit)"
+                                EngineMode.GEMINI_LIVE -> "Phiên dịch giọng nói trực tiếp"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
@@ -267,12 +276,16 @@ fun InterpreterScreen(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = when {
+                                state.settings.engineMode == EngineMode.MLKIT_OFFLINE && !state.mlKitReadyForDirection ->
+                                    "Tải gói ngôn ngữ Việt / Anh / Indo (~60 MB) một lần khi có mạng để giao tiếp tức thì (~0.1–0.3 giây/câu) lúc mất mạng."
+                                state.settings.engineMode == EngineMode.MLKIT_OFFLINE ->
+                                    "Chạm nút ngôn ngữ bên dưới để nói (hoặc nhập chữ ở ô chat) — dịch ngoại tuyến tức thì không cần Internet."
                                 state.settings.engineMode == EngineMode.HYMT_OFFLINE && !state.offlineModelReady ->
                                     "Tải model HY-MT1.5 1.25-bit (~${HyMtModelManager.MODEL_MEGABYTES} MB) một lần để dịch 100% không cần Internet trên chip ARM64."
                                 state.settings.engineMode == EngineMode.HYMT_OFFLINE ->
                                     "Chạm nút ngôn ngữ bên dưới để nói (hoặc nhập chữ ở ô chat) — máy dịch trực tiếp bằng nhân ARM NEON."
                                 state.settings.apiKey.isBlank() ->
-                                    "Bấm biểu tượng Cài đặt (⚙) để nhập khóa API Gemini hoặc chuyển sang chế độ Offline HY-MT1.5."
+                                    "Bấm biểu tượng Cài đặt (⚙) để nhập khóa API Gemini hoặc chuyển sang chế độ Offline."
                                 else ->
                                     "Bấm nút Micro bên dưới và nói tự nhiên bằng tiếng Việt hoặc tiếng Anh — AI sẽ phiên dịch & phát loa ngay lập tức."
                             },
@@ -316,16 +329,68 @@ fun InterpreterScreen(
                 offlineDownloadProgress = state.offlineDownloadProgress,
                 offlineModelLoaded = state.offlineModelLoaded,
                 offlineStatusNote = state.offlineStatusNote,
+                mlKitDownloadedLanguages = state.mlKitDownloadedLanguages,
+                mlKitDownloading = state.mlKitDownloading,
+                mlKitStatusNote = state.mlKitStatusNote,
                 onLoadModels = onLoadModels,
                 onDownloadOfflineModel = onDownloadOfflineModel,
                 onDeleteOfflineModel = onDeleteOfflineModel,
                 onRunOfflineBenchmark = onRunOfflineBenchmark,
+                onDownloadMlKitModels = onDownloadMlKitModels,
+                onDeleteMlKitModels = onDeleteMlKitModels,
+                onRunMlKitBenchmark = onRunMlKitBenchmark,
                 onSave = {
                     onSaveSettings(it)
                     onCloseSettings()
                 },
                 onCancel = onCloseSettings,
             )
+        }
+    }
+}
+
+@Composable
+private fun MlKitSetupBanner(
+    downloading: Boolean,
+    statusNote: String?,
+    onDownload: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Tải gói Offline Nhanh (~60 MB · Việt / Anh / Indo)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Dịch trực tiếp trên máy chỉ ~0.1–0.3 giây/câu khi mất mạng.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            if (downloading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = statusNote ?: "Đang tải gói ngôn ngữ ML Kit…",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            } else {
+                Button(onClick = onDownload, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Tải gói Offline Nhanh · Việt / Anh / Indo (~60 MB)")
+                }
+            }
         }
     }
 }
@@ -420,8 +485,14 @@ private fun TurnCard(
                         )
                         if (turn.latencyMs != null) {
                             Spacer(Modifier.height(4.dp))
+                            val prefix = turn.engineTag ?: "Offline"
+                            val duration = if (turn.latencyMs < 1000L) {
+                                "${turn.latencyMs} ms"
+                            } else {
+                                "${"%.1f".format(turn.latencyMs / 1000.0)}s"
+                            }
                             Text(
-                                text = "Offline NEON · ${"%.1f".format(turn.latencyMs / 1000.0)}s",
+                                text = "$prefix · $duration",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -512,18 +583,15 @@ private fun ControlDock(
                         },
                     )
                     FilterChip(
-                        selected = state.settings.engineMode == EngineMode.HYMT_OFFLINE,
+                        selected = state.settings.engineMode.isOffline,
                         onClick = {
-                            val next = if (state.settings.engineMode == EngineMode.GEMINI_LIVE) {
-                                EngineMode.HYMT_OFFLINE
-                            } else {
-                                EngineMode.GEMINI_LIVE
-                            }
-                            onSelectEngineMode(next)
+                            val entries = EngineMode.entries
+                            val nextIdx = (entries.indexOf(state.settings.engineMode) + 1) % entries.size
+                            onSelectEngineMode(entries[nextIdx])
                         },
                         label = {
                             Text(
-                                text = if (state.settings.engineMode == EngineMode.HYMT_OFFLINE) "Offline" else "Online",
+                                text = state.settings.engineMode.shortLabel,
                                 style = MaterialTheme.typography.labelSmall,
                             )
                         },
@@ -546,7 +614,7 @@ private fun ControlDock(
 
             Spacer(Modifier.height(10.dp))
 
-            if (state.settings.engineMode == EngineMode.HYMT_OFFLINE) {
+            if (state.settings.engineMode.isOffline) {
                 val buttons = offlineButtonsForDirection(state.settings.direction)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -567,7 +635,7 @@ private fun ControlDock(
                         } else {
                             FilledTonalButton(
                                 onClick = { onStartOfflineVoice(localeTag) },
-                                enabled = state.offlineModelReady && state.offlineNativeAvailable,
+                                enabled = state.activeOfflineReady,
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -598,7 +666,7 @@ private fun ControlDock(
                         modifier = Modifier.weight(1f),
                     )
                     FilledTonalIconButton(
-                        enabled = offlineInput.isNotBlank() && state.offlineModelReady && state.offlineNativeAvailable,
+                        enabled = offlineInput.isNotBlank() && state.activeOfflineReady,
                         onClick = {
                             val text = offlineInput.trim()
                             if (text.isNotEmpty()) {
@@ -723,10 +791,16 @@ private fun SettingsSheetContent(
     offlineDownloadProgress: Int,
     offlineModelLoaded: Boolean,
     offlineStatusNote: String?,
+    mlKitDownloadedLanguages: Set<String>,
+    mlKitDownloading: Boolean,
+    mlKitStatusNote: String?,
     onLoadModels: (String) -> Unit,
     onDownloadOfflineModel: () -> Unit,
     onDeleteOfflineModel: () -> Unit,
     onRunOfflineBenchmark: () -> Unit,
+    onDownloadMlKitModels: () -> Unit,
+    onDeleteMlKitModels: () -> Unit,
+    onRunMlKitBenchmark: () -> Unit,
     onSave: (InterpreterSettings) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -778,6 +852,70 @@ private fun SettingsSheetContent(
             }
         }
 
+        val mlKitHasAll = mlKitDownloadedLanguages.containsAll(setOf("vi", "en", "id"))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Offline Siêu Nhanh · Google ML Kit (~0.1–0.3s)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Việt: ${if ("vi" in mlKitDownloadedLanguages) "✓" else "Chưa"} · Anh: ${if ("en" in mlKitDownloadedLanguages) "✓" else "Chưa"} · Indo: ${if ("id" in mlKitDownloadedLanguages) "✓" else "Chưa"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (mlKitDownloading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(
+                        mlKitStatusNote ?: "Đang tải gói ngôn ngữ…",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!mlKitHasAll) {
+                        Button(
+                            onClick = onDownloadMlKitModels,
+                            enabled = !mlKitDownloading,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Tải gói (~60 MB)")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onRunMlKitBenchmark,
+                            enabled = !mlKitDownloading,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Thử dịch đo tốc độ")
+                        }
+                    }
+                    if (mlKitDownloadedLanguages.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = onDeleteMlKitModels,
+                            enabled = !mlKitDownloading,
+                        ) {
+                            Text("Xóa gói")
+                        }
+                    }
+                }
+                if (!mlKitStatusNote.isNullOrBlank() && !mlKitDownloading) {
+                    Text(
+                        text = mlKitStatusNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -788,7 +926,7 @@ private fun SettingsSheetContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "HY-MT1.5 1.8B · 1.25-bit Offline (ARM64 NEON)",
+                    "HY-MT1.5 1.8B · 1.25-bit Offline (ARM64 NEON · đã tối ưu)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -839,7 +977,7 @@ private fun SettingsSheetContent(
             }
         }
 
-        if (engineMode == EngineMode.HYMT_OFFLINE) {
+        if (engineMode.isOffline) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -848,7 +986,7 @@ private fun SettingsSheetContent(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Tự phát loa bản dịch (Android TTS)", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Đọc to bản dịch ngay sau khi HY-MT1.5 dịch xong",
+                        "Đọc to bản dịch ngay sau khi dịch ngoại tuyến xong",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

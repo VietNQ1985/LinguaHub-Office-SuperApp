@@ -29,12 +29,21 @@ class HyMtPromptBuilderTest {
     }
 
     @Test
-    fun buildsPromptWithOptionalErpGlossaryAndStripsSpecialTokens() {
+    fun buildsPromptWithSelectiveErpGlossaryAndStripsSpecialTokens() {
         val withGlossary = HyMtPromptBuilder.buildPrompt("Check PO and UOM", "Vietnamese", businessErpGlossary = true)
         assertTrue(withGlossary.contains("PO -> Đơn đặt hàng"))
+        assertTrue(withGlossary.contains("UOM -> Đơn vị tính"))
+        assertFalse(withGlossary.contains("COA ->"))
+        assertFalse(withGlossary.contains("BOM ->"))
         assertTrue(withGlossary.contains("Translate the following segment into Vietnamese"))
 
-        val plain = HyMtPromptBuilder.buildPrompt("Hello", "Vietnamese", businessErpGlossary = false)
+        val casualEnglish = HyMtPromptBuilder.buildPrompt("Hello, this is important from today.", "Vietnamese", businessErpGlossary = true)
+        assertFalse(casualEnglish.contains("Reference glossary:"))
+
+        val casualVietnamese = HyMtPromptBuilder.buildPrompt("Hôm nay thời tiết rất đẹp.", "English", businessErpGlossary = true)
+        assertFalse(casualVietnamese.contains("Reference glossary:"))
+
+        val plain = HyMtPromptBuilder.buildPrompt("Check PO and UOM", "Vietnamese", businessErpGlossary = false)
         assertFalse(plain.contains("Reference glossary:"))
 
         val cleaned = HyMtPromptBuilder.stripSpecialTokens("<｜hy_Assistant｜>Xin chào!<｜hy_place▁holder▁no▁2｜>")

@@ -21,15 +21,53 @@ object HyMtPromptBuilder {
         "<|endoftext|>",
     )
 
-    private const val ERP_GLOSSARY =
-        "PO -> Đơn đặt hàng\n" +
-            "PR -> Yêu cầu mua hàng\n" +
-            "UOM -> Đơn vị tính\n" +
-            "COA -> Chứng nhận phân tích\n" +
-            "Sample ID -> Mã mẫu\n" +
-            "TAT -> Thời gian hoàn thành\n" +
-            "QC -> Kiểm soát chất lượng\n" +
-            "BOM -> Định mức nguyên vật liệu"
+    private data class GlossaryEntry(
+        val line: String,
+        val acronymRegex: Regex? = null,
+        val phrases: List<String> = emptyList(),
+    )
+
+    private val ERP_GLOSSARY_ENTRIES = listOf(
+        GlossaryEntry(
+            line = "PO -> Đơn đặt hàng",
+            acronymRegex = Regex("""\bpo\b""", RegexOption.IGNORE_CASE),
+            phrases = listOf("purchase order", "đơn đặt hàng"),
+        ),
+        GlossaryEntry(
+            line = "PR -> Yêu cầu mua hàng",
+            acronymRegex = Regex("""\bpr\b""", RegexOption.IGNORE_CASE),
+            phrases = listOf("purchase requisition", "yêu cầu mua hàng"),
+        ),
+        GlossaryEntry(
+            line = "UOM -> Đơn vị tính",
+            acronymRegex = Regex("""\buom\b""", RegexOption.IGNORE_CASE),
+            phrases = listOf("unit of measure", "đơn vị tính"),
+        ),
+        GlossaryEntry(
+            line = "COA -> Chứng nhận phân tích",
+            acronymRegex = Regex("""\bcoa\b""", RegexOption.IGNORE_CASE),
+            phrases = listOf("certificate of analysis", "chứng nhận phân tích"),
+        ),
+        GlossaryEntry(
+            line = "Sample ID -> Mã mẫu",
+            phrases = listOf("sample id", "mã mẫu"),
+        ),
+        GlossaryEntry(
+            line = "TAT -> Thời gian hoàn thành",
+            acronymRegex = Regex("""\btat\b""", RegexOption.IGNORE_CASE),
+            phrases = listOf("turnaround time", "thời gian hoàn thành"),
+        ),
+        GlossaryEntry(
+            line = "QC -> Kiểm soát chất lượng",
+            acronymRegex = Regex("""\bqc\b""", RegexOption.IGNORE_CASE),
+            phrases = listOf("quality control", "kiểm soát chất lượng"),
+        ),
+        GlossaryEntry(
+            line = "BOM -> Định mức nguyên vật liệu",
+            acronymRegex = Regex("""\bbom\b""", RegexOption.IGNORE_CASE),
+            phrases = listOf("bill of materials", "định mức nguyên vật liệu"),
+        ),
+    )
 
     fun looksVietnamese(text: String): Boolean {
         for (ch in text) {
@@ -102,8 +140,16 @@ object HyMtPromptBuilder {
         businessErpGlossary: Boolean,
     ): String {
         val clean = sourceText.trim()
-        val glossaryPart = if (businessErpGlossary) {
-            "Reference glossary:\n$ERP_GLOSSARY\n\n"
+        val matchedGlossary = if (businessErpGlossary) {
+            ERP_GLOSSARY_ENTRIES.filter { entry ->
+                (entry.acronymRegex?.containsMatchIn(clean) == true) ||
+                    entry.phrases.any { phrase -> clean.contains(phrase, ignoreCase = true) }
+            }
+        } else {
+            emptyList()
+        }
+        val glossaryPart = if (matchedGlossary.isNotEmpty()) {
+            "Reference glossary:\n${matchedGlossary.joinToString("\n") { it.line }}\n\n"
         } else {
             ""
         }

@@ -19,8 +19,8 @@
 
 namespace {
 
-constexpr int32_t DEFAULT_N_CTX = 2048;
-constexpr int32_t BATCH_SIZE = 512;
+constexpr int32_t DEFAULT_N_CTX = 512;
+constexpr int32_t BATCH_SIZE = 256;
 
 std::mutex g_mutex;
 std::atomic<bool> g_cancel{false};
@@ -175,6 +175,7 @@ Java_com_linguahub_interpreter_offline_HyMtNative_nativeLoadModel(
     cparams.n_ubatch = BATCH_SIZE;
     cparams.n_threads = threads;
     cparams.n_threads_batch = threads;
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
 
     llama_context * ctx = llama_init_from_model(model, cparams);
     if (!ctx) {
@@ -296,6 +297,8 @@ Java_com_linguahub_interpreter_offline_HyMtNative_nativeTranslate(
     std::string full_output;
     char piece_buf[256];
 
+    int32_t generated_tokens = 0;
+
     for (int32_t step = 0; step < limit; ++step) {
         if (g_cancel.load()) {
             break;
@@ -306,6 +309,7 @@ Java_com_linguahub_interpreter_offline_HyMtNative_nativeTranslate(
         if (llama_vocab_is_eog(vocab, next_tok)) {
             break;
         }
+        generated_tokens += 1;
 
         const int32_t piece_len = llama_token_to_piece(
             vocab,
@@ -346,6 +350,7 @@ Java_com_linguahub_interpreter_offline_HyMtNative_nativeTranslate(
         full_output += pending_utf8;
     }
 
+    LOGI("HY-MT translate done (n_prompt=%zu, n_gen=%d)", tokens.size(), generated_tokens);
     return env->NewStringUTF(full_output.c_str());
 }
 

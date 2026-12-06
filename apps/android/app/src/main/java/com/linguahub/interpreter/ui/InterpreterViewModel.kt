@@ -18,6 +18,8 @@ import com.linguahub.interpreter.model.TranscriptTurn
 import com.linguahub.interpreter.offline.HyMtModelManager
 import com.linguahub.interpreter.offline.HyMtNative
 import com.linguahub.interpreter.offline.HyMtPromptBuilder
+import com.linguahub.interpreter.offline.MlKitLanguageResolver
+import com.linguahub.interpreter.offline.MlKitOfflineTranslator
 import com.linguahub.interpreter.offline.OfflineSpeechController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,11 +53,27 @@ data class InterpreterUiState(
     val offlineModelLoaded: Boolean = false,
     val offlineListeningLocale: String? = null,
     val offlineStatusNote: String? = null,
-)
+    val mlKitDownloadedLanguages: Set<String> = emptySet(),
+    val mlKitDownloading: Boolean = false,
+    val mlKitStatusNote: String? = null,
+) {
+    val mlKitReadyForDirection: Boolean
+        get() = mlKitDownloadedLanguages.containsAll(
+            MlKitLanguageResolver.requiredLanguages(settings.direction),
+        )
+
+    val activeOfflineReady: Boolean
+        get() = when (settings.engineMode) {
+            EngineMode.MLKIT_OFFLINE -> mlKitReadyForDirection
+            EngineMode.HYMT_OFFLINE -> offlineModelReady && offlineNativeAvailable
+            EngineMode.GEMINI_LIVE -> false
+        }
+}
 
 class InterpreterViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = SecurePrefs(application)
     private val modelManager = HyMtModelManager(application)
+    private val mlKitTranslator = MlKitOfflineTranslator()
     private val speechController = OfflineSpeechController(application)
     private val offlineMutex = Mutex()
     private var offlineJob: Job? = null
@@ -68,6 +86,10 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
         ),
     )
     val uiState: StateFlow<InterpreterUiState> = _uiState.asStateFlow()
+
+    init {
+        refreshMlKitModels()
+    }
 
     private val audioEngine: AudioEngine = AudioEngine(
         scope = viewModelScope,
@@ -95,7 +117,7 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
 
     fun startSession() {
         val currentSettings = _uiState.value.settings
-        if (currentSettings.engineMode == EngineMode.HYMT_OFFLINE) {
+        if (currentSettings.engineMode.isOffline) {
             val defaultLocale = defaultOfflineLocale(currentSettings.direction)
             startOfflineVoiceTurn(defaultLocale)
             return
@@ -146,6 +168,113 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
                 errorMessage = null,
                 offlineModelReady = modelManager.isModelReady(),
             )
+        }
+        if (mode == EngineMode.MLKIT_OFFLINE) {
+            refreshMlKitModels()
+        }
+    }
+
+    fun refreshMlKitModels() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { mlKitTranslator.getDownloadedLanguages() }
+                .onSuccess { langs ->
+                    _uiState.update { it.copy(mlKitDownloadedLanguages = langs) }
+                }
+        }
+    }
+
+    fun downloadMlKitModels() {
+        if (_uiState.value.mlKitDownloading) return
+        _uiState.update {
+            it.copy(
+                mlKitDownloading = true,
+                mlKitStatusNote = "Đang tải gói ngôn ngữ Offline Nhanh (Việt / Anh / Indo)…",
+                errorMessage = null,
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = mlKitTranslator.downloadCoreLanguages { step ->
+                _uiState.update { it.copy(mlKitStatusNote = step) }
+            }
+            res.onSuccess { langs ->
+                _uiState.update {
+                    it.copy(
+                        mlKitDownloading = false,
+                        mlKitDownloadedLanguages = langs,
+                        mlKitStatusNote = "Đã sẵn sàng Offline Nhanh (Việt · Anh · Indo).",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        mlKitDownloading = false,
+                        mlKitStatusNote = null,
+                        errorMessage = err.message ?: "Chưa tải được gói ngôn ngữ ML Kit.",
+                    )
+                }
+                refreshMlKitModels()
+            }
+        }
+    }
+
+    fun deleteMlKitModels() {
+        stopOfflineVoiceTurn()
+        viewModelScope.launch(Dispatchers.IO) {
+            mlKitTranslator.deleteCoreLanguages()
+            val langs = runCatching { mlKitTranslator.getDownloadedLanguages() }.getOrDefault(emptySet())
+            _uiState.update {
+                it.copy(
+                    mlKitDownloadedLanguages = langs,
+                    mlKitStatusNote = "Đã xóa gói ngôn ngữ ML Kit khỏi máy.",
+                )
+            }
+        }
+    }
+
+    fun runMlKitBenchmark() {
+        if (_uiState.value.mlKitDownloading) return
+        if (!_uiState.value.mlKitDownloadedLanguages.containsAll(setOf(MlKitLanguageResolver.LANG_EN, MlKitLanguageResolver.LANG_VI))) {
+            _uiState.update {
+                it.copy(errorMessage = "Cần tải gói Offline Nhanh (Anh + Việt) trước khi đo tốc độ.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    connectionState = ConnectionState.TRANSLATING,
+                    mlKitStatusNote = "Đang thử dịch ML Kit Offline…",
+                    errorMessage = null,
+                )
+            }
+            val sample = "Please confirm the purchase order quantity and unit of measure before 3 PM."
+            val pair = MlKitLanguageResolver.resolveLanguagePair(
+                direction = InterpretationDirection.EN_TO_VI,
+                sourceText = sample,
+                spokenLocaleTag = "en-US",
+            )
+            val result = withContext(Dispatchers.IO) {
+                val t0 = SystemClock.elapsedRealtime()
+                val text = runCatching { mlKitTranslator.translate(pair, sample) }
+                val elapsed = SystemClock.elapsedRealtime() - t0
+                text to elapsed
+            }
+            result.first.onSuccess { translated ->
+                _uiState.update {
+                    it.copy(
+                        connectionState = ConnectionState.DISCONNECTED,
+                        mlKitStatusNote = "Đo tốc độ (${result.second} ms): $translated",
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        connectionState = ConnectionState.ERROR,
+                        mlKitStatusNote = null,
+                        errorMessage = err.message ?: "Chưa chạy được thử nghiệm ML Kit.",
+                    )
+                }
+            }
         }
     }
 
@@ -260,25 +389,39 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
         HyMtNative.cancel()
         speechController.stopSpeaking()
 
-        if (!_uiState.value.offlineModelReady) {
-            _uiState.update {
-                it.copy(
-                    errorMessage = "Chưa có model HY-MT1.5 1.25-bit trên máy. Bấm Tải model (~441 MB) để dùng ngoại tuyến.",
-                )
+        val activeMode = _uiState.value.settings.engineMode
+        if (activeMode == EngineMode.MLKIT_OFFLINE) {
+            if (!_uiState.value.mlKitReadyForDirection) {
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Chưa tải gói ngôn ngữ Offline Nhanh (~60 MB). Bấm nút Tải gói ở trên hoặc trong Cài đặt.",
+                    )
+                }
+                return
             }
-            return
-        }
-        if (!_uiState.value.offlineNativeAvailable) {
-            _uiState.update {
-                it.copy(
-                    errorMessage = "Bản APK này chưa kèm thư viện native ARM64 NEON (libhymt_jni.so). Hãy dùng bản APK build từ GitHub Actions CI.",
-                )
+        } else {
+            if (!_uiState.value.offlineModelReady) {
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Chưa có model HY-MT1.5 1.25-bit trên máy. Bấm Tải model (~441 MB) để dùng chế độ HY-MT.",
+                    )
+                }
+                return
             }
-            return
+            if (!_uiState.value.offlineNativeAvailable) {
+                _uiState.update {
+                    it.copy(
+                        errorMessage = "Bản APK này chưa kèm thư viện native ARM64 NEON (libhymt_jni.so). Hãy dùng bản APK build từ GitHub Actions CI.",
+                    )
+                }
+                return
+            }
         }
 
         offlineJob = viewModelScope.launch {
-            if (!ensureOfflineModelLoaded()) return@launch
+            if (activeMode == EngineMode.HYMT_OFFLINE && !ensureOfflineModelLoaded()) {
+                return@launch
+            }
 
             val turnId = UUID.randomUUID().toString()
             _uiState.update { state ->
@@ -302,7 +445,7 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
                     _uiState.update { it.copy(offlineListeningLocale = null, micLevel = 0f) }
                     updateTurn(turnId) { it.copy(spokenText = finalText) }
                     offlineJob = viewModelScope.launch {
-                        runOfflineTranslation(turnId, finalText, spokenLocaleTag)
+                        dispatchOfflineTranslation(turnId, finalText, spokenLocaleTag)
                     }
                 },
                 onRms = { level ->
@@ -348,8 +491,18 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
         HyMtNative.cancel()
         speechController.stopSpeaking()
 
+        val activeMode = _uiState.value.settings.engineMode
+        if (activeMode == EngineMode.MLKIT_OFFLINE && !_uiState.value.mlKitReadyForDirection) {
+            _uiState.update {
+                it.copy(errorMessage = "Chưa tải gói ngôn ngữ Offline Nhanh (~60 MB). Bấm Tải gói để dịch ngay.")
+            }
+            return
+        }
+
         offlineJob = viewModelScope.launch {
-            if (!ensureOfflineModelLoaded()) return@launch
+            if (activeMode == EngineMode.HYMT_OFFLINE && !ensureOfflineModelLoaded()) {
+                return@launch
+            }
             val turnId = UUID.randomUUID().toString()
             _uiState.update { state ->
                 state.copy(
@@ -358,7 +511,7 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
                     errorMessage = null,
                 )
             }
-            runOfflineTranslation(turnId, text, spokenLocaleTag)
+            dispatchOfflineTranslation(turnId, text, spokenLocaleTag)
         }
     }
 
@@ -410,6 +563,84 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
         return ok
     }
 
+    private suspend fun dispatchOfflineTranslation(
+        turnId: String,
+        sourceText: String,
+        spokenLocaleTag: String?,
+    ) {
+        if (_uiState.value.settings.engineMode == EngineMode.MLKIT_OFFLINE) {
+            runMlKitTranslation(turnId, sourceText, spokenLocaleTag)
+        } else {
+            runOfflineTranslation(turnId, sourceText, spokenLocaleTag)
+        }
+    }
+
+    private suspend fun runMlKitTranslation(
+        turnId: String,
+        sourceText: String,
+        spokenLocaleTag: String?,
+    ) {
+        val currentSettings = _uiState.value.settings
+        val pair = MlKitLanguageResolver.resolveLanguagePair(
+            direction = currentSettings.direction,
+            sourceText = sourceText,
+            spokenLocaleTag = spokenLocaleTag,
+        )
+
+        _uiState.update {
+            it.copy(
+                isSessionActive = true,
+                connectionState = ConnectionState.TRANSLATING,
+                errorMessage = null,
+            )
+        }
+
+        val outcome = withContext(Dispatchers.IO) {
+            val startedAt = SystemClock.elapsedRealtime()
+            val translated = runCatching { mlKitTranslator.translate(pair, sourceText) }
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            translated to elapsed
+        }
+
+        outcome.first.onSuccess { finalTranslated ->
+            updateTurn(turnId) {
+                it.copy(
+                    translatedText = finalTranslated,
+                    isComplete = true,
+                    latencyMs = outcome.second,
+                    targetLocaleTag = pair.targetTtsLocaleTag,
+                    engineTag = EngineMode.MLKIT_OFFLINE.shortLabel,
+                )
+            }
+            if (currentSettings.offlineAutoSpeak && finalTranslated.isNotBlank()) {
+                _uiState.update { it.copy(connectionState = ConnectionState.AI_SPEAKING) }
+                speechController.speak(finalTranslated, pair.targetTtsLocaleTag) {
+                    _uiState.update {
+                        it.copy(
+                            isSessionActive = false,
+                            connectionState = ConnectionState.DISCONNECTED,
+                        )
+                    }
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSessionActive = false,
+                        connectionState = ConnectionState.DISCONNECTED,
+                    )
+                }
+            }
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    isSessionActive = false,
+                    connectionState = ConnectionState.ERROR,
+                    errorMessage = err.message ?: "Dịch Offline Nhanh chưa thành công.",
+                )
+            }
+        }
+    }
+
     private suspend fun runOfflineTranslation(
         turnId: String,
         sourceText: String,
@@ -458,6 +689,7 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
                     isComplete = true,
                     latencyMs = outcome.second,
                     targetLocaleTag = ttsLocaleTag,
+                    engineTag = EngineMode.HYMT_OFFLINE.shortLabel,
                 )
             }
             if (currentSettings.offlineAutoSpeak && finalTranslated.isNotBlank()) {
@@ -546,6 +778,7 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
                 offlineModelReady = modelManager.isModelReady(),
             )
         }
+        refreshMlKitModels()
         val key = _uiState.value.settings.apiKey.trim()
         if (key.isNotBlank() && _uiState.value.availableModels.isEmpty()) {
             loadLiveModels(key)
@@ -710,6 +943,7 @@ class InterpreterViewModel(application: Application) : AndroidViewModel(applicat
         super.onCleared()
         stopSession()
         speechController.release()
+        mlKitTranslator.close()
         HyMtNative.unload()
     }
 }

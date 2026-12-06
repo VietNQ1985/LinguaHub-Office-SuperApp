@@ -27,13 +27,13 @@ class SecurePrefs(context: Context) {
     }
 
     fun load(): InterpreterSettings {
-        val engineName = prefs.getString(KEY_ENGINE_MODE, EngineMode.GEMINI_LIVE.name)
+        val engineName = prefs.getString(KEY_ENGINE_MODE, EngineMode.MLKIT_OFFLINE.name)
         val voiceName = prefs.getString(KEY_VOICE, LiveVoice.AOEDE.name)
         val dirName = prefs.getString(KEY_DIRECTION, InterpretationDirection.AUTO_VI_EN.name)
         val capName = prefs.getString(KEY_CAPTURE_MODE, CaptureMode.HANDS_FREE.name)
         return InterpreterSettings(
             engineMode = EngineMode.entries.firstOrNull { it.name == engineName }
-                ?: EngineMode.GEMINI_LIVE,
+                ?: EngineMode.MLKIT_OFFLINE,
             apiKey = prefs.getString(KEY_API_KEY, "").orEmpty(),
             model = prefs.getString(KEY_MODEL, InterpreterSettings.DEFAULT_LIVE_MODEL)
                 .orEmpty()

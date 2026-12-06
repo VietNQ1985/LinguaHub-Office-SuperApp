@@ -1,8 +1,12 @@
 package com.linguahub.interpreter.model
 
 enum class EngineMode(val label: String, val shortLabel: String) {
-    GEMINI_LIVE("Gemini Live (Online · Audio trực tiếp)", "Gemini Live"),
-    HYMT_OFFLINE("HY-MT1.5 1.25-bit (Offline · ARM NEON)", "Offline HY-MT"),
+    MLKIT_OFFLINE("Offline Siêu Nhanh (~0.2s · ML Kit)", "Offline Nhanh"),
+    HYMT_OFFLINE("Offline AI HY-MT1.5 (1.25-bit · ARM NEON)", "Offline HY-MT"),
+    GEMINI_LIVE("Gemini Live (Online · Audio trực tiếp)", "Online Live");
+
+    val isOffline: Boolean
+        get() = this != GEMINI_LIVE
 }
 
 enum class InterpretationDirection(val label: String, val shortLabel: String) {
@@ -29,7 +33,7 @@ enum class CaptureMode(val label: String) {
 }
 
 data class InterpreterSettings(
-    val engineMode: EngineMode = EngineMode.GEMINI_LIVE,
+    val engineMode: EngineMode = EngineMode.MLKIT_OFFLINE,
     val apiKey: String = "",
     val model: String = DEFAULT_LIVE_MODEL,
     val voice: LiveVoice = LiveVoice.AOEDE,
@@ -62,4 +66,5 @@ data class TranscriptTurn(
     val isComplete: Boolean = false,
     val latencyMs: Long? = null,
     val targetLocaleTag: String? = null,
+    val engineTag: String? = null,
 )
