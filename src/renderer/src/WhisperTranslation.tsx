@@ -31,8 +31,11 @@ export function WhisperTranslation({ model, active = true }: { model: string; ac
  const [running, setRunning] = useState(false)
  const [starting, setStarting] = useState(false)
  const [pinned, setPinned] = useState(false)
+ const [copiedId, setCopiedId] = useState<string | null>(null)
  const rowsRef = useRef<Row[]>([])
  const token = useRef<string | null>(null)
+ const activeRequest = useRef<string | null>(null)
+ const phraseCache = useRef(new Map<string, string>())
  const generation = useRef(0)
  const worker = useRef<{ instance: Worker; key: string } | null>(null)
  const audio = useRef<SystemAudio | null>(null)
@@ -65,6 +68,10 @@ export function WhisperTranslation({ model, active = true }: { model: string; ac
   pendingAudio.current = []
   transcribing.current = false
   translating.current = false
+  if (activeRequest.current) {
+   void window.lingua.cancelAi(activeRequest.current).catch(() => {})
+   activeRequest.current = null
+  }
   const current = token.current
   token.current = null
   if (current) void window.lingua.stopCaptions(current).catch(() => {})
@@ -73,7 +80,7 @@ export function WhisperTranslation({ model, active = true }: { model: string; ac
  }
 
  useEffect(() => () => { stop(); worker.current?.instance.terminate(); worker.current = null }, [])
- useEffect(() => { if (token.current) stop('Đã đổi mô hình dịch. Bấm Bắt đầu để tiếp tục.') }, [model])
+ useEffect(() => { phraseCache.current.clear(); if (token.current) stop('Đã đổi mô hình dịch. Bấm Bắt đầu để tiếp tục.') }, [model])
  // Preload Whisper in the background when the panel is opened and its files are already on disk, so Start is instant.
  useEffect(() => {
   if (!active) return
@@ -104,10 +111,17 @@ export function WhisperTranslation({ model, active = true }: { model: string; ac
   const stale = queued.slice(0, Math.max(0, queued.length - 4)).map(row => row.id)
   const next = queued.slice(-4)[0]
   if (!next) return
+  const cached = phraseCache.current.get(next.text.trim().toLowerCase())
+  if (cached) {
+   publish(rowsRef.current.map(row => stale.includes(row.id) ? { ...row, status: 'error' } : row.id === next.id ? { ...row, translation: cached, status: 'done' } : row))
+   translateNext(version)
+   return
+  }
   translating.current = true
   const startedAt = performance.now()
   publish(rowsRef.current.map(row => stale.includes(row.id) ? { ...row, status: 'error' } : row.id === next.id ? { ...row, status: 'translating' } : row))
   const requestId = 'caption-' + crypto.randomUUID()
+  activeRequest.current = requestId
   let streamed = ''
   const unsubscribe = window.lingua.onAiStream(requestId, delta => {
    if (version !== generation.current) return
@@ -115,9 +129,19 @@ export function WhisperTranslation({ model, active = true }: { model: string; ac
    publish(rowsRef.current.map(row => row.id === next.id ? { ...row, translation: streamed } : row))
   })
   void window.lingua.translateCaptions(current, next.text, requestId)
-   .then(result => { const mt = performance.now() - startedAt; stats.current.mtMs = stats.current.mtMs ? stats.current.mtMs * 0.7 + mt * 0.3 : mt; showStats(true); if (version === generation.current) publish(rowsRef.current.map(row => row.id === next.id ? { ...row, translation: result.translation, status: 'done' } : row)) })
+   .then(result => {
+    const mt = performance.now() - startedAt
+    stats.current.mtMs = stats.current.mtMs ? stats.current.mtMs * 0.7 + mt * 0.3 : mt
+    showStats(true)
+    const translated = (result.translation || '').trim()
+    if (translated) {
+     phraseCache.current.set(next.text.trim().toLowerCase(), translated)
+     if (phraseCache.current.size > 200) phraseCache.current.delete(phraseCache.current.keys().next().value!)
+    }
+    if (version === generation.current) publish(rowsRef.current.map(row => row.id === next.id ? { ...row, translation: translated || result.translation, status: 'done' } : row))
+   })
    .catch(() => { if (version === generation.current) { publish(rowsRef.current.map(row => row.id === next.id ? { ...row, status: 'error' } : row)); setStatus('Chưa dịch được một câu. Kiểm tra mô hình AI hoặc kết nối.') } })
-   .finally(() => { unsubscribe(); if (version === generation.current) { translating.current = false; translateNext(version) } })
+   .finally(() => { unsubscribe(); if (activeRequest.current === requestId) activeRequest.current = null; if (version === generation.current) { translating.current = false; translateNext(version) } })
  }
 
  const transcribeNext = (version: number, instance: Worker) => {
@@ -218,6 +242,7 @@ export function WhisperTranslation({ model, active = true }: { model: string; ac
   <div className="live-control">
    <span className={running ? 'live-dot live-dot-on' : 'live-dot'} aria-hidden="true" />
    <span className="live-state">{running ? 'Đang nghe âm thanh cuộc họp' : 'Phụ đề đang tắt'}</span>
+   {rows.length > 0 && <button type="button" className="text-button" onClick={() => publish([])}>Xóa</button>}
    {running || starting
     ? <button type="button" className="secondary-button" onClick={() => stop()}>Dừng</button>
     : <button type="button" className="primary-button" onClick={() => void start()}>Bắt đầu</button>}
@@ -232,6 +257,7 @@ export function WhisperTranslation({ model, active = true }: { model: string; ac
      {main
       ? <>
        <p className={row.status === 'translating' ? 'translation-vietnamese translation-streaming' : 'translation-vietnamese'} lang={row.translation ? 'vi' : language === 'english' ? 'en' : 'vi'}>{main}</p>
+       {row.status === 'done' && <div className="translation-card-actions"><button type="button" className="text-button" onClick={() => { void window.lingua.writeClipboardText(main).then(() => { setCopiedId(row.id); setTimeout(() => setCopiedId(c => c === row.id ? null : c), 1500) }).catch(() => {}) }}>{copiedId === row.id ? 'Đã chép' : 'Sao chép'}</button></div>}
        {row.translation && <details className="translation-details"><summary>Xem câu gốc</summary><p className="translation-source" lang="en">{row.text}</p></details>}
       </>
       : <>

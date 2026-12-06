@@ -21,14 +21,67 @@ function readVisibleChatPage(service: ChatService): ChatDomSnapshot {
     let bodies:Element[]=[]
     for(const selector of selectors){bodies=Array.from(scope.querySelectorAll(selector)).filter(visible);if(bodies.length)break}
     bodies=bodies.filter(node=>!bodies.some(other=>other!==node&&other.contains(node)))
-    // Read only expanded message bodies, retaining paragraphs and list markers.
-    const messages:ChatDomMessage[]=[]
-    for(const node of bodies.slice(-10)){
-      const body=((node as HTMLElement).innerText||node.textContent||'').trim()
-      for(let offset=0;offset<body.length;offset+=3500)messages.push({text:body.slice(offset,offset+3500),side:'left',id:(node.id||'mail')+':'+offset})
+    // Read only expanded message bodies. Serialize block boundaries explicitly while
+    // keeping inline elements (<strong>, <em>, <a>) and list markers on the same line.
+    const structuredText = (root: Element) => {
+      const block = new Set(['ADDRESS','ARTICLE','ASIDE','BLOCKQUOTE','DIV','DL','DT','DD','FIELDSET','FIGCAPTION','FIGURE','FOOTER','FORM','H1','H2','H3','H4','H5','H6','HEADER','HR','LI','MAIN','OL','P','PRE','SECTION','TABLE','TBODY','TD','TFOOT','TH','THEAD','TR','UL'])
+      const chunks: string[] = []
+      const pushNewline = (count = 1) => {
+        const tail = chunks.at(-1) || ''
+        if (!chunks.length) return
+        if (count >= 2) {
+          if (tail.endsWith('\n\n')) return
+          chunks.push(tail.endsWith('\n') ? '\n' : '\n\n')
+        } else if (!tail.endsWith('\n')) {
+          chunks.push('\n')
+        }
+      }
+      const walk = (node: Node, preserveWhitespace = false) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          const raw = node.textContent?.replace(/\u00a0/g, ' ').replace(/[\u200b\u200c\u200d\ufeff]/g, '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ') || ''
+          const value = preserveWhitespace ? raw : raw.replace(/[ \t]+/g, ' ')
+          if (value.trim() || (preserveWhitespace && value)) {
+            if (!preserveWhitespace) {
+              const prev = chunks.at(-1) || ''
+              const trimmed = (!prev || prev.endsWith('\n') || prev.endsWith(' ')) ? value.replace(/^ +/, '') : value
+              if (trimmed) chunks.push(trimmed)
+            } else {
+              chunks.push(value)
+            }
+          }
+          return
+        }
+        if (!(node instanceof Element)) return
+        if (node.matches('script,style,button,[role="button"],[aria-hidden="true"],.ms-Details-header')) return
+        const tag = node.tagName
+        if (tag === 'BR') { pushNewline(1); return }
+        if (tag === 'HR') { pushNewline(2); return }
+        const isBlock = block.has(tag)
+        if (isBlock) pushNewline(tag === 'P' || tag === 'BLOCKQUOTE' || /^H[1-6]$/.test(tag) ? 2 : 1)
+        if (tag === 'LI') {
+          const parent = node.parentElement
+          const ordered = parent?.tagName === 'OL'
+          const peers = parent ? Array.from(parent.children).filter(child => child.tagName === 'LI') : []
+          const index = peers.indexOf(node) + 1
+          chunks.push(ordered ? `${index}. ` : '• ')
+        }
+        const preserveChildWhitespace = preserveWhitespace || tag === 'PRE' || /\bwhite-space\s*:\s*pre/i.test(node.getAttribute('style') || '')
+        const before = chunks.length
+        for (const child of Array.from(node.childNodes)) walk(child, preserveChildWhitespace)
+        if (isBlock && chunks.length > before) pushNewline(tag === 'P' || tag === 'BLOCKQUOTE' || /^H[1-6]$/.test(tag) ? 2 : 1)
+      }
+      walk(root)
+      const text = chunks.join('').replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+      return text || ((root as HTMLElement).innerText || root.textContent || '').trim()
     }
+    const messages:ChatDomMessage[]=[]
+    bodies.slice(-10).forEach((node,bodyIndex)=>{
+      const body=structuredText(node)
+      const stableId=node.id&&node.id.length<=200?node.id:`mail-${bodyIndex}`
+      if(body)messages.push({text:body.slice(0,90000),side:'left',id:stableId})
+    })
     const title=Array.from(scope.querySelectorAll('[role="heading"], h1, h2')).filter(visible).map(node=>(node as HTMLElement).innerText||node.textContent||'').find(Boolean)||''
-    return {conversationHint:location.pathname+':'+title.slice(0,150)+':'+(messages[0]?.text.slice(0,100)||''),messages}
+    return {conversationHint:location.pathname+':'+title.slice(0,150),messages}
   }
   const visibleWithin = (element: Element, clip?: DOMRect) => {
     const rect = element.getBoundingClientRect()

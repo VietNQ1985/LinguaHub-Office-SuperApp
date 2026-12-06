@@ -37,7 +37,7 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, service: &str) -> anyhow::Result<()>
     }
 }
 
-pub fn task_reminder(app: &AppHandle) -> anyhow::Result<()> {
+pub fn task_reminder(app: &AppHandle, count: usize) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
         use tauri_winrt_notification::Toast;
@@ -47,9 +47,14 @@ pub fn task_reminder(app: &AppHandle) -> anyhow::Result<()> {
             app.config().identifier.clone()
         };
         let handle = app.clone();
+        let body = if count > 1 {
+            format!("Có {count} công việc đến giờ nhắc. Mở LinguaHub để xem.")
+        } else {
+            "Có công việc đến giờ nhắc. Mở LinguaHub để xem.".to_owned()
+        };
         Toast::new(&app_id)
             .title("LinguaHub · Nhắc công việc")
-            .text1("Có công việc đến giờ nhắc. Mở LinguaHub để xem.")
+            .text1(&body)
             .on_activated(move |_| {
                 let app = handle.clone();
                 let _ = handle.run_on_main_thread(move || {
@@ -69,7 +74,7 @@ pub fn task_reminder(app: &AppHandle) -> anyhow::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        let _ = app;
+        let _ = (app, count);
         anyhow::bail!("Chỉ hỗ trợ Windows.")
     }
 }

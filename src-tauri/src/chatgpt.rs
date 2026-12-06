@@ -402,7 +402,12 @@ impl ChatGpt {
             anyhow::bail!("Danh sách tài khoản chưa xác nhận model này hỗ trợ mức None. Hãy chọn Low hoặc mức được công bố.");
         }
         let mut payload = json!({ "model": model, "input": [{ "role": "user", "content": input }], "instructions": instructions, "store": false, "stream": true });
-        if let Some(effort) = effort {
+        let supports_reasoning = authorized
+            .reasoning_efforts
+            .as_ref()
+            .map(|efforts| !efforts.is_empty())
+            .unwrap_or(true);
+        if let Some(effort) = effort.filter(|_| supports_reasoning) {
             payload["reasoning"] = json!({ "effort": effort });
         }
         let token = self.access_token().await?;
@@ -693,23 +698,20 @@ async fn read_completed_response(
             response.status().as_u16()
         );
     }
+    static ERROR_CODE_RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^[a-zA-Z0-9_-]{1,80}$").unwrap());
     let mut stream = response.bytes_stream();
     let mut buffer: Vec<u8> = Vec::new();
     let mut text = String::new();
     let mut completed = false;
-    while let Some(chunk) = stream.next().await {
-        buffer.extend_from_slice(&chunk?);
-        if buffer.len() > 2_000_000 || text.len() > 1_000_000 {
-            anyhow::bail!("Kết quả AI vượt giới hạn an toàn.");
-        }
-        while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
-            let line_bytes: Vec<u8> = buffer.drain(..=end).collect();
-            let line = String::from_utf8_lossy(&line_bytes).trim_end().to_owned();
+    let process_line =
+        |line_bytes: &[u8], text: &mut String, completed: &mut bool| -> anyhow::Result<()> {
+            let line = String::from_utf8_lossy(line_bytes).trim_end().to_owned();
             let Some(data) = line.strip_prefix("data:").map(str::trim) else {
-                continue;
+                return Ok(());
             };
             if data.is_empty() || data == "[DONE]" {
-                continue;
+                return Ok(());
             }
             let event: Value = serde_json::from_str(data)?;
             match event["type"].as_str().unwrap_or_default() {
@@ -722,7 +724,7 @@ async fn read_completed_response(
                         callback(delta);
                     }
                 }
-                "response.completed" => completed = true,
+                "response.completed" => *completed = true,
                 "response.failed" | "response.incomplete" | "error" => {
                     let raw = event
                         .pointer("/response/error/code")
@@ -730,10 +732,7 @@ async fn read_completed_response(
                         .or_else(|| event.get("code"))
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    let code = regex::Regex::new(r"^[a-zA-Z0-9_-]{1,80}$")
-                        .unwrap()
-                        .is_match(raw)
-                        .then_some(raw);
+                    let code = ERROR_CODE_RE.is_match(raw).then_some(raw);
                     match code {
                         Some("subscription_sharing_usage_limit_exceeded") => anyhow::bail!("Đã chạm hạn mức ChatGPT dùng chung giữa các ứng dụng. Anh có thể chờ hạn mức làm mới hoặc chọn Ollama."),
                         Some("subscription_sharing_usage_unavailable") => anyhow::bail!("Tài khoản hiện chưa được cấp quyền inference ChatGPT cho ứng dụng này. Kiểm tra quyền/điều kiện SIWC trong tài khoản."),
@@ -743,7 +742,21 @@ async fn read_completed_response(
                 }
                 _ => {}
             }
+            Ok(())
+        };
+    while let Some(chunk) = stream.next().await {
+        buffer.extend_from_slice(&chunk?);
+        if buffer.len() > 2_000_000 || text.len() > 1_000_000 {
+            anyhow::bail!("Kết quả AI vượt giới hạn an toàn.");
         }
+        while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+            let line_bytes: Vec<u8> = buffer.drain(..=end).collect();
+            process_line(&line_bytes, &mut text, &mut completed)?;
+        }
+    }
+    if !buffer.is_empty() {
+        let rest = std::mem::take(&mut buffer);
+        process_line(&rest, &mut text, &mut completed)?;
     }
     if !completed {
         anyhow::bail!("Luồng AI bị ngắt trước khi hoàn tất.");

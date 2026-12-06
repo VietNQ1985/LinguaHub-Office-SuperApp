@@ -29,7 +29,7 @@ test('scopes cache keys to conversation and stable message identity',()=>{
   expect(translationCacheScope('chat-a')).toBe('["chat-a","content"]')
 })
 
-test('skips clearly Vietnamese messages but keeps English with a Vietnamese name', () => {
+test('skips clearly Vietnamese messages but keeps English with a Vietnamese name or European loanwords', () => {
   for (const text of ['chat thử đi anh', 'đang dùng rust', 'dạ', 'a đang làm thêm phần công việc']) expect(looksVietnamese(text)).toBe(true)
-  for (const text of ['Thanks Tuấn, see you tomorrow', 'Check the invoice please', 'ok anh', ':v', '']) expect(looksVietnamese(text)).toBe(false)
+  for (const text of ['Thanks Tuấn, see you tomorrow', 'Check the invoice please', 'ok anh', ':v', '', 'Très bien, à bientôt', 'café résumé', 'Qué pasó']) expect(looksVietnamese(text)).toBe(false)
 })

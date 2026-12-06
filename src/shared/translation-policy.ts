@@ -20,12 +20,14 @@ export function translationCacheScope(conversationId: string, messageId?: string
   return JSON.stringify([conversationId, messageId || 'content'])
 }
 
-// Letters that only Vietnamese uses (tone marks and ă â đ ê ô ơ ư). Messages clearly written in
-// Vietnamese are skipped on the machine instead of being sent to the AI, which often echoes them back.
+// Letters that only Vietnamese uses (ă đ ơ ư, stacked diacritics, and Vietnamese-only tone marks).
+// Requiring at least one uniquely Vietnamese letter avoids skipping French/Spanish/English loanwords ("café résumé", "Très bien").
 const VIETNAMESE_LETTER=/[ăâđêôơưàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵ]/giu
+const VIETNAMESE_UNIQUE=/[ăđơưảãạằắẳẵặầấẩẫậẻẽẹềếểễệỉĩịỏõọồốổỗộờớởỡợủũụừứửữựỳỷỹỵ]/iu
 export function looksVietnamese(text:string){
   const letters=(text.match(/\p{L}/gu)||[]).length
   if(!letters)return false
+  if(!VIETNAMESE_UNIQUE.test(text))return false
   const vietnamese=(text.match(VIETNAMESE_LETTER)||[]).length
   // A single accented name inside an English sentence ("Thanks Tuấn") must still be translated.
   return vietnamese/letters>=0.08&&(vietnamese>=2||letters<=8)

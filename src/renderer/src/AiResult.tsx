@@ -19,7 +19,7 @@ const STYLE_LABEL={simple:'Tự nhiên',professional:'Lịch sự',friendly:'Th�
 function ReplyChoiceCard({reply,recommended,onUse,onSend,onDiscard}:{reply:{style:'simple'|'professional'|'friendly';english:string;vietnamese:string;explanation:string};recommended:boolean;onUse?:(reply:{english:string;vietnamese:string})=>void;onSend?:(reply:{english:string;vietnamese:string})=>void;onDiscard?:(style:string)=>void}){
   const [status,setStatus]=useState('')
   const [expanded,setExpanded]=useState(false)
-  const copy=async()=>{try{await window.lingua.writeClipboardText(reply.english);setStatus('Đã sao chép')}catch{setStatus('Chưa sao chép được')}}
+  const copy=async()=>{try{await window.lingua.writeClipboardText(reply.english);setStatus('Đã sao chép');setTimeout(()=>setStatus(s=>s==='Đã sao chép'?'':s),1500)}catch{setStatus('Chưa sao chép được')}}
   return <article className={recommended?'reply-choice reply-choice-recommended':'reply-choice'}>
     <div className="reply-choice-head"><span className="reply-choice-style">{STYLE_LABEL[reply.style]}{recommended?' · gợi ý':''}</span>{onDiscard&&<button type="button" className="reply-choice-close" aria-label="Bỏ gợi ý này" title="Bỏ gợi ý này" onClick={()=>onDiscard(reply.style)}>×</button>}</div>
     {onUse?<button type="button" className="reply-choice-text" title="Bấm để dùng câu này" onClick={()=>onUse({english:reply.english,vietnamese:reply.vietnamese})}>{reply.english}</button>:<p className="reply-choice-text">{reply.english}</p>}
