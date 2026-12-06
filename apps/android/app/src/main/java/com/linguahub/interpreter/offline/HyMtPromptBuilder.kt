@@ -40,7 +40,8 @@ object HyMtPromptBuilder {
                 ch == 'ô' || ch == 'Ô' ||
                 ch == 'ơ' || ch == 'Ơ' ||
                 ch == 'ư' || ch == 'Ư' ||
-                ch in '\u1EA0'..'\u1EF9'
+                ch in '\u1EA0'..'\u1EF9' ||
+                ch in "àáãèéìíòóõùúýÀÁÃÈÉÌÍÒÓÕÙÚÝ"
             ) {
                 return true
             }
