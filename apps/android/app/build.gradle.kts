@@ -8,14 +8,48 @@ android {
     namespace = "com.linguahub.interpreter"
     compileSdk = 35
 
+    val llamaDir = providers.environmentVariable("LLAMA_CPP_DIR").orNull
+        ?: rootProject.file("third_party/llama.cpp").absolutePath
+    val hasLlamaNative = file(llamaDir).resolve("CMakeLists.txt").exists()
+
     defaultConfig {
         applicationId = "com.linguahub.interpreter"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "HYMT_NATIVE_ENABLED", hasLlamaNative.toString())
+
+        if (hasLlamaNative) {
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf(
+                        "-DLLAMA_CPP_DIR=$llamaDir",
+                        "-DCMAKE_BUILD_TYPE=Release",
+                        "-DANDROID_STL=c++_shared",
+                    )
+                }
+            }
+        }
+    }
+
+    if (hasLlamaNative) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     buildTypes {

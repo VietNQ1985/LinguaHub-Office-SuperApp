@@ -12,3 +12,4 @@ coverage/
 msbuild-whisper.*
 src-tauri/page-scripts/
 .dev-target/
+apps/android/third_party/

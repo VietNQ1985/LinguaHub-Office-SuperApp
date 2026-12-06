@@ -38,18 +38,41 @@ jobs:
         with:
           gradle-version: 8.11.1
 
+      - name: Install Android NDK and CMake
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Fetch llama.cpp PR #22836 (STQ1_0 ARM NEON)
+        run: |
+          rm -rf third_party/llama.cpp
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp.git third_party/llama.cpp
+          cd third_party/llama.cpp
+          git fetch origin pull/22836/head:pr-22836-stq_0
+          git checkout -f pr-22836-stq_0
+          grep -q "GGML_TYPE_STQ1_0" ggml/include/ggml.h
+
       - name: Run unit tests
+        env:
+          LLAMA_CPP_DIR: ${{ github.workspace }}/apps/android/third_party/llama.cpp
         run: gradle testDebugUnitTest --stacktrace
 
       - name: Build Debug APK
+        env:
+          LLAMA_CPP_DIR: ${{ github.workspace }}/apps/android/third_party/llama.cpp
         run: gradle assembleDebug --stacktrace
 
-      - name: Rename APK for distribution
+      - name: Rename and verify APK native STQ1_0 library
         run: |
           VER=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          VER="${VER:-0.1.0}"
+          VER="${VER:-0.2.0}"
           echo "APK_NAME=LinguaHub-Interpreter-${VER}.apk" >> "$GITHUB_ENV"
-          cp app/build/outputs/apk/debug/app-debug.apk "app/build/outputs/apk/debug/LinguaHub-Interpreter-${VER}.apk"
+          OUT_APK="app/build/outputs/apk/debug/LinguaHub-Interpreter-${VER}.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$OUT_APK"
+          unzip -l "$OUT_APK" | grep -q "lib/arm64-v8a/libhymt_jni.so"
+          unzip -l "$OUT_APK" | grep -E "libhymt_jni\.so|libllama\.so|libggml"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

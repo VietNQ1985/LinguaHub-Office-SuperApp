@@ -1,5 +1,10 @@
 package com.linguahub.interpreter.model
 
+enum class EngineMode(val label: String, val shortLabel: String) {
+    GEMINI_LIVE("Gemini Live (Online · Audio trực tiếp)", "Gemini Live"),
+    HYMT_OFFLINE("HY-MT1.5 1.25-bit (Offline · ARM NEON)", "Offline HY-MT"),
+}
+
 enum class InterpretationDirection(val label: String, val shortLabel: String) {
     AUTO_VI_EN("Tự động Việt ↔ Anh", "Việt ↔ Anh"),
     VI_TO_EN("Tiếng Việt → Tiếng Anh", "Việt → Anh"),
@@ -24,6 +29,7 @@ enum class CaptureMode(val label: String) {
 }
 
 data class InterpreterSettings(
+    val engineMode: EngineMode = EngineMode.GEMINI_LIVE,
     val apiKey: String = "",
     val model: String = DEFAULT_LIVE_MODEL,
     val voice: LiveVoice = LiveVoice.AOEDE,
@@ -31,6 +37,7 @@ data class InterpreterSettings(
     val captureMode: CaptureMode = CaptureMode.HANDS_FREE,
     val muteMicWhileAiSpeaks: Boolean = true,
     val businessErpGlossary: Boolean = true,
+    val offlineAutoSpeak: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_LIVE_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
@@ -40,7 +47,9 @@ data class InterpreterSettings(
 enum class ConnectionState(val label: String) {
     DISCONNECTED("Chưa kết nối"),
     CONNECTING("Đang kết nối Gemini Live…"),
+    LOADING_MODEL("Đang nạp HY-MT1.5 1.25-bit…"),
     READY("Đang nghe · Sẵn sàng phiên dịch"),
+    TRANSLATING("Đang dịch ngoại tuyến…"),
     AI_SPEAKING("Đang phát bản dịch…"),
     ERROR("Lỗi kết nối"),
 }
@@ -51,4 +60,6 @@ data class TranscriptTurn(
     val translatedText: String = "",
     val timestampMs: Long = System.currentTimeMillis(),
     val isComplete: Boolean = false,
+    val latencyMs: Long? = null,
+    val targetLocaleTag: String? = null,
 )

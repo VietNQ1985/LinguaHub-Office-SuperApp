@@ -26,26 +26,31 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -78,10 +83,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linguahub.interpreter.model.CaptureMode
 import com.linguahub.interpreter.model.ConnectionState
+import com.linguahub.interpreter.model.EngineMode
 import com.linguahub.interpreter.model.InterpretationDirection
 import com.linguahub.interpreter.model.InterpreterSettings
 import com.linguahub.interpreter.model.LiveVoice
 import com.linguahub.interpreter.model.TranscriptTurn
+import com.linguahub.interpreter.offline.HyMtModelManager
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,10 +96,17 @@ import kotlinx.coroutines.delay
 fun InterpreterScreen(
     state: InterpreterUiState,
     onStartRequested: () -> Unit,
+    onStartOfflineVoice: (String) -> Unit,
     onStop: () -> Unit,
     onPttStart: () -> Unit,
     onPttEnd: () -> Unit,
     onCycleDirection: () -> Unit,
+    onSelectEngineMode: (EngineMode) -> Unit,
+    onTranslateOfflineText: (String) -> Unit,
+    onDownloadOfflineModel: () -> Unit,
+    onDeleteOfflineModel: () -> Unit,
+    onRunOfflineBenchmark: () -> Unit,
+    onSpeakTurn: (String, String) -> Unit,
     onToggleFaceToFace: () -> Unit,
     onClearTurns: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -117,7 +131,7 @@ fun InterpreterScreen(
                     Column {
                         Text("LinguaHub Dịch", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(
-                            text = "Gemini Live · ${state.settings.direction.shortLabel}",
+                            text = "${state.settings.engineMode.shortLabel} · ${state.settings.direction.shortLabel}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -147,10 +161,13 @@ fun InterpreterScreen(
             ControlDock(
                 state = state,
                 onStartRequested = onStartRequested,
+                onStartOfflineVoice = onStartOfflineVoice,
                 onStop = onStop,
                 onPttStart = onPttStart,
                 onPttEnd = onPttEnd,
                 onCycleDirection = onCycleDirection,
+                onSelectEngineMode = onSelectEngineMode,
+                onTranslateOfflineText = onTranslateOfflineText,
             )
         },
     ) { padding ->
@@ -212,6 +229,15 @@ fun InterpreterScreen(
                 }
             }
 
+            if (state.settings.engineMode == EngineMode.HYMT_OFFLINE && !state.offlineModelReady) {
+                OfflineModelSetupBanner(
+                    downloading = state.offlineDownloading,
+                    progress = state.offlineDownloadProgress,
+                    nativeAvailable = state.offlineNativeAvailable,
+                    onDownload = onDownloadOfflineModel,
+                )
+            }
+
             if (state.turns.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -229,16 +255,26 @@ fun InterpreterScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = "Phiên dịch giọng nói trực tiếp",
+                            text = if (state.settings.engineMode == EngineMode.HYMT_OFFLINE) {
+                                "Phiên dịch ngoại tuyến (HY-MT1.5 1.25-bit)"
+                            } else {
+                                "Phiên dịch giọng nói trực tiếp"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = if (state.settings.apiKey.isBlank()) {
-                                "Bấm biểu tượng Cài đặt (⚙) để nhập khóa API Gemini, sau đó bấm Micro để giao tiếp 2 chiều Việt ↔ Anh."
-                            } else {
-                                "Bấm nút Micro bên dưới và nói tự nhiên bằng tiếng Việt hoặc tiếng Anh — AI sẽ phiên dịch & phát loa ngay lập tức."
+                            text = when {
+                                state.settings.engineMode == EngineMode.HYMT_OFFLINE && !state.offlineModelReady ->
+                                    "Tải model HY-MT1.5 1.25-bit (~${HyMtModelManager.MODEL_MEGABYTES} MB) một lần để dịch 100% không cần Internet trên chip ARM64."
+                                state.settings.engineMode == EngineMode.HYMT_OFFLINE ->
+                                    "Chạm nút ngôn ngữ bên dưới để nói (hoặc nhập chữ ở ô chat) — máy dịch trực tiếp bằng nhân ARM NEON."
+                                state.settings.apiKey.isBlank() ->
+                                    "Bấm biểu tượng Cài đặt (⚙) để nhập khóa API Gemini hoặc chuyển sang chế độ Offline HY-MT1.5."
+                                else ->
+                                    "Bấm nút Micro bên dưới và nói tự nhiên bằng tiếng Việt hoặc tiếng Anh — AI sẽ phiên dịch & phát loa ngay lập tức."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -259,6 +295,7 @@ fun InterpreterScreen(
                         TurnCard(
                             turn = turn,
                             onCopy = { text -> clipboard.setText(AnnotatedString(text)) },
+                            onSpeak = { text, locale -> onSpeakTurn(text, locale) },
                         )
                     }
                 }
@@ -273,7 +310,16 @@ fun InterpreterScreen(
                 availableModels = state.availableModels,
                 isLoadingModels = state.isLoadingModels,
                 modelsStatus = state.modelsStatus,
+                offlineModelReady = state.offlineModelReady,
+                offlineNativeAvailable = state.offlineNativeAvailable,
+                offlineDownloading = state.offlineDownloading,
+                offlineDownloadProgress = state.offlineDownloadProgress,
+                offlineModelLoaded = state.offlineModelLoaded,
+                offlineStatusNote = state.offlineStatusNote,
                 onLoadModels = onLoadModels,
+                onDownloadOfflineModel = onDownloadOfflineModel,
+                onDeleteOfflineModel = onDeleteOfflineModel,
+                onRunOfflineBenchmark = onRunOfflineBenchmark,
                 onSave = {
                     onSaveSettings(it)
                     onCloseSettings()
@@ -285,9 +331,62 @@ fun InterpreterScreen(
 }
 
 @Composable
+private fun OfflineModelSetupBanner(
+    downloading: Boolean,
+    progress: Int,
+    nativeAvailable: Boolean,
+    onDownload: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Tải HY-MT1.5 1.25-bit (~${HyMtModelManager.MODEL_MEGABYTES} MB) để dùng ngoại tuyến",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            if (!nativeAvailable) {
+                Text(
+                    text = "Lưu ý: bản APK này thiếu thư viện native ARM64 NEON (libhymt_jni.so). Hãy cài bản APK từ GitHub Actions CI.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            if (downloading) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0, 100) / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "Đang tải model GGUF… $progress%",
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            } else {
+                Button(onClick = onDownload, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Tải model ngoại tuyến (~${HyMtModelManager.MODEL_MEGABYTES} MB)")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TurnCard(
     turn: TranscriptTurn,
     onCopy: (String) -> Unit,
+    onSpeak: (String, String) -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -312,13 +411,34 @@ private fun TurnCard(
             }
             if (turn.translatedText.isNotBlank()) {
                 Row(verticalAlignment = Alignment.Top) {
-                    Text(
-                        text = turn.translatedText,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = turn.translatedText,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (turn.latencyMs != null) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Offline NEON · ${"%.1f".format(turn.latencyMs / 1000.0)}s",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    if (turn.targetLocaleTag != null) {
+                        IconButton(
+                            onClick = { onSpeak(turn.translatedText, turn.targetLocaleTag) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VolumeUp,
+                                contentDescription = "Đọc lại bản dịch",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { onCopy(turn.translatedText) },
                         modifier = Modifier.size(32.dp),
@@ -332,7 +452,7 @@ private fun TurnCard(
                 }
             } else {
                 Text(
-                    text = "Đang phiên dịch…",
+                    text = "Đang nhận dạng & phiên dịch…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -345,15 +465,19 @@ private fun TurnCard(
 private fun ControlDock(
     state: InterpreterUiState,
     onStartRequested: () -> Unit,
+    onStartOfflineVoice: (String) -> Unit,
     onStop: () -> Unit,
     onPttStart: () -> Unit,
     onPttEnd: () -> Unit,
     onCycleDirection: () -> Unit,
+    onSelectEngineMode: (EngineMode) -> Unit,
+    onTranslateOfflineText: (String) -> Unit,
 ) {
     val pulseScale by animateFloatAsState(
         targetValue = 1f + (state.micLevel * 0.35f),
         label = "micPulse",
     )
+    var offlineInput by remember { mutableStateOf("") }
 
     Surface(
         tonalElevation = 4.dp,
@@ -364,7 +488,7 @@ private fun ControlDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Row(
@@ -372,32 +496,121 @@ private fun ControlDock(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AssistChip(
-                    onClick = onCycleDirection,
-                    label = { Text(state.settings.direction.shortLabel) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Rounded.SwapHoriz,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AssistChip(
+                        onClick = onCycleDirection,
+                        label = { Text(state.settings.direction.shortLabel) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapHoriz,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                    )
+                    FilterChip(
+                        selected = state.settings.engineMode == EngineMode.HYMT_OFFLINE,
+                        onClick = {
+                            val next = if (state.settings.engineMode == EngineMode.GEMINI_LIVE) {
+                                EngineMode.HYMT_OFFLINE
+                            } else {
+                                EngineMode.GEMINI_LIVE
+                            }
+                            onSelectEngineMode(next)
+                        },
+                        label = {
+                            Text(
+                                text = if (state.settings.engineMode == EngineMode.HYMT_OFFLINE) "Offline" else "Online",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
+                    )
+                }
                 Text(
                     text = state.connectionState.label,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     color = when (state.connectionState) {
                         ConnectionState.READY -> Color(0xFF15803D)
-                        ConnectionState.AI_SPEAKING -> MaterialTheme.colorScheme.primary
+                        ConnectionState.AI_SPEAKING,
+                        ConnectionState.TRANSLATING,
+                        ConnectionState.LOADING_MODEL,
+                        -> MaterialTheme.colorScheme.primary
                         ConnectionState.ERROR -> MaterialTheme.colorScheme.error
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
-            if (state.settings.captureMode == CaptureMode.PUSH_TO_TALK && state.isSessionActive) {
+            if (state.settings.engineMode == EngineMode.HYMT_OFFLINE) {
+                val buttons = offlineButtonsForDirection(state.settings.direction)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    buttons.forEach { (label, localeTag) ->
+                        val isListeningThis = state.offlineListeningLocale == localeTag
+                        if (isListeningThis) {
+                            Button(
+                                onClick = { onStartOfflineVoice(localeTag) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Dừng ($label)")
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = { onStartOfflineVoice(localeTag) },
+                                enabled = state.offlineModelReady && state.offlineNativeAvailable,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(label)
+                            }
+                        }
+                    }
+                    if (state.isSessionActive && state.offlineListeningLocale == null) {
+                        FilledTonalIconButton(onClick = onStop) {
+                            Icon(Icons.Rounded.Stop, contentDescription = "Dừng dịch")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = offlineInput,
+                        onValueChange = { offlineInput = it },
+                        placeholder = { Text("Hoặc nhập câu cần dịch nhanh…", style = MaterialTheme.typography.bodySmall) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilledTonalIconButton(
+                        enabled = offlineInput.isNotBlank() && state.offlineModelReady && state.offlineNativeAvailable,
+                        onClick = {
+                            val text = offlineInput.trim()
+                            if (text.isNotEmpty()) {
+                                offlineInput = ""
+                                onTranslateOfflineText(text)
+                            }
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Send, contentDescription = "Dịch ngay")
+                    }
+                }
+            } else if (state.settings.captureMode == CaptureMode.PUSH_TO_TALK && state.isSessionActive) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -487,16 +700,37 @@ private fun ControlDock(
     }
 }
 
+private fun offlineButtonsForDirection(direction: InterpretationDirection): List<Pair<String, String>> =
+    when (direction) {
+        InterpretationDirection.AUTO_VI_EN -> listOf("Nói Việt" to "vi-VN", "Nói Anh" to "en-US")
+        InterpretationDirection.VI_TO_EN -> listOf("Nói Việt → Anh" to "vi-VN")
+        InterpretationDirection.EN_TO_VI -> listOf("Nói Anh → Việt" to "en-US")
+        InterpretationDirection.AUTO_VI_ID -> listOf("Nói Việt" to "vi-VN", "Nói Indo" to "id-ID")
+        InterpretationDirection.VI_TO_ID -> listOf("Nói Việt → Indo" to "vi-VN")
+        InterpretationDirection.ID_TO_VI -> listOf("Nói Indo → Việt" to "id-ID")
+        InterpretationDirection.AUTO_EN_ID -> listOf("Nói Anh" to "en-US", "Nói Indo" to "id-ID")
+    }
+
 @Composable
 private fun SettingsSheetContent(
     initial: InterpreterSettings,
     availableModels: List<String>,
     isLoadingModels: Boolean,
     modelsStatus: String?,
+    offlineModelReady: Boolean,
+    offlineNativeAvailable: Boolean,
+    offlineDownloading: Boolean,
+    offlineDownloadProgress: Int,
+    offlineModelLoaded: Boolean,
+    offlineStatusNote: String?,
     onLoadModels: (String) -> Unit,
+    onDownloadOfflineModel: () -> Unit,
+    onDeleteOfflineModel: () -> Unit,
+    onRunOfflineBenchmark: () -> Unit,
     onSave: (InterpreterSettings) -> Unit,
     onCancel: () -> Unit,
 ) {
+    var engineMode by remember { mutableStateOf(initial.engineMode) }
     var apiKey by remember { mutableStateOf(initial.apiKey) }
     var showKey by remember { mutableStateOf(false) }
     var model by remember { mutableStateOf(initial.model) }
@@ -505,6 +739,7 @@ private fun SettingsSheetContent(
     var captureMode by remember { mutableStateOf(initial.captureMode) }
     var muteWhileAi by remember { mutableStateOf(initial.muteMicWhileAiSpeaks) }
     var erpGlossary by remember { mutableStateOf(initial.businessErpGlossary) }
+    var offlineAutoSpeak by remember { mutableStateOf(initial.offlineAutoSpeak) }
 
     // Auto-load Live models shortly after the user pastes or edits their API key.
     LaunchedEffect(apiKey) {
@@ -530,60 +765,192 @@ private fun SettingsSheetContent(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Cài đặt Gemini Live", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("Cài đặt LinguaHub Dịch", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
 
-        OutlinedTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it },
-            label = { Text("Khóa API Gemini (lưu mã hóa trên máy)") },
-            singleLine = true,
-            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { showKey = !showKey }) {
-                    Icon(
-                        imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                        contentDescription = "Hiện/ẩn khóa API",
+        Text("Chế độ chạy AI", style = MaterialTheme.typography.labelLarge)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            EngineMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = engineMode == mode,
+                    onClick = { engineMode = mode },
+                    label = { Text(mode.label) },
+                )
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "HY-MT1.5 1.8B · 1.25-bit Offline (ARM64 NEON)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Native kernel: ${if (offlineNativeAvailable) "Sẵn sàng ✓" else "Chưa có libhymt_jni.so"} · Model GGUF: ${if (offlineModelReady) "Đã tải ✓" else "Chưa tải (~${HyMtModelManager.MODEL_MEGABYTES} MB)"}${if (offlineModelLoaded) " · Đã nạp RAM" else ""}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (offlineDownloading) {
+                    LinearProgressIndicator(
+                        progress = { offlineDownloadProgress.coerceIn(0, 100) / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("Đang tải… $offlineDownloadProgress%", style = MaterialTheme.typography.labelSmall)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!offlineModelReady) {
+                        Button(
+                            onClick = onDownloadOfflineModel,
+                            enabled = !offlineDownloading,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Tải model (~${HyMtModelManager.MODEL_MEGABYTES} MB)")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onRunOfflineBenchmark,
+                            enabled = offlineNativeAvailable && !offlineDownloading,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Thử dịch đo tốc độ")
+                        }
+                        OutlinedButton(
+                            onClick = onDeleteOfflineModel,
+                            enabled = !offlineDownloading,
+                        ) {
+                            Text("Xóa model")
+                        }
+                    }
+                }
+                if (!offlineStatusNote.isNullOrBlank()) {
+                    Text(
+                        text = offlineStatusNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
+            }
+        }
 
-        OutlinedTextField(
-            value = model,
-            onValueChange = { model = it },
-            label = { Text("Model Gemini Live") },
-            singleLine = true,
-            trailingIcon = {
-                if (isLoadingModels) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.dp,
+        if (engineMode == EngineMode.HYMT_OFFLINE) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Tự phát loa bản dịch (Android TTS)", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Đọc to bản dịch ngay sau khi HY-MT1.5 dịch xong",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else {
-                    IconButton(onClick = { onLoadModels(apiKey) }) {
+                }
+                Switch(checked = offlineAutoSpeak, onCheckedChange = { offlineAutoSpeak = it })
+            }
+        } else {
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                label = { Text("Khóa API Gemini (lưu mã hóa trên máy)") },
+                singleLine = true,
+                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showKey = !showKey }) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Tải danh sách model",
+                            imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = "Hiện/ẩn khóa API",
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
+                value = model,
+                onValueChange = { model = it },
+                label = { Text("Model Gemini Live") },
+                singleLine = true,
+                trailingIcon = {
+                    if (isLoadingModels) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        IconButton(onClick = { onLoadModels(apiKey) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Tải danh sách model",
+                            )
+                        }
+                    }
+                },
+                supportingText = modelsStatus?.let { status ->
+                    { Text(status, style = MaterialTheme.typography.labelSmall) }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (availableModels.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    availableModels.take(6).forEach { candidate ->
+                        FilterChip(
+                            selected = model.trim() == candidate,
+                            onClick = { model = candidate },
+                            label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
                         )
                     }
                 }
-            },
-            supportingText = modelsStatus?.let { status ->
-                { Text(status, style = MaterialTheme.typography.labelSmall) }
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
+            }
 
-        if (availableModels.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                availableModels.take(6).forEach { candidate ->
+            Text("Chế độ micro", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CaptureMode.entries.forEach { item ->
                     FilterChip(
-                        selected = model.trim() == candidate,
-                        onClick = { model = candidate },
-                        label = { Text(candidate, style = MaterialTheme.typography.labelSmall) },
+                        selected = captureMode == item,
+                        onClick = { captureMode = item },
+                        label = { Text(item.label) },
                     )
                 }
+            }
+
+            Text("Giọng đọc AI", style = MaterialTheme.typography.labelLarge)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LiveVoice.entries.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { item ->
+                            FilterChip(
+                                selected = voice == item,
+                                onClick = { voice = item },
+                                label = { Text(item.label) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Tạm tắt mic khi AI đang phát loa", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Tránh tiếng loa dội ngược vào micro",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = muteWhileAi, onCheckedChange = { muteWhileAi = it })
             }
         }
 
@@ -600,48 +967,6 @@ private fun SettingsSheetContent(
                     }
                 }
             }
-        }
-
-        Text("Chế độ micro", style = MaterialTheme.typography.labelLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CaptureMode.entries.forEach { item ->
-                FilterChip(
-                    selected = captureMode == item,
-                    onClick = { captureMode = item },
-                    label = { Text(item.label) },
-                )
-            }
-        }
-
-        Text("Giọng đọc AI", style = MaterialTheme.typography.labelLarge)
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            LiveVoice.entries.chunked(2).forEach { pair ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pair.forEach { item ->
-                        FilterChip(
-                            selected = voice == item,
-                            onClick = { voice = item },
-                            label = { Text(item.label) },
-                        )
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Tạm tắt mic khi AI đang phát loa", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "Tránh tiếng loa dội ngược vào micro",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Switch(checked = muteWhileAi, onCheckedChange = { muteWhileAi = it })
         }
 
         Row(
@@ -671,6 +996,7 @@ private fun SettingsSheetContent(
                 onClick = {
                     onSave(
                         InterpreterSettings(
+                            engineMode = engineMode,
                             apiKey = apiKey.trim(),
                             model = model.trim().ifBlank { InterpreterSettings.DEFAULT_LIVE_MODEL },
                             voice = voice,
@@ -678,6 +1004,7 @@ private fun SettingsSheetContent(
                             captureMode = captureMode,
                             muteMicWhileAiSpeaks = muteWhileAi,
                             businessErpGlossary = erpGlossary,
+                            offlineAutoSpeak = offlineAutoSpeak,
                         ),
                     )
                 },
